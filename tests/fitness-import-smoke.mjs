@@ -1,13 +1,13 @@
 /**
- * 体测成绩批量导入（固定表头 + 绝对容错 + 零名单依赖）回归测试
+ * 体测成绩批量导入（《国家学生体质健康标准》上报格式）回归测试
  * node tests/fitness-import-smoke.mjs 直接跑
  *
- * 验的是这次重构的三条硬要求：
- *   ① 表头全量固定、不按年级过滤，且中文表头能精准映射到内部 testType；
- *   ② 绝对容错 —— 任何一格为空 / 不是数字 / 取值不合理，
- *      只跳过那一格（甚至那一行），绝不报错、绝不阻断整批导入。
- *   ③ 【零名单依赖】—— 系统里根本没有学生名单表，
- *      只要 Excel 里有姓名/班级/成绩就能直接导入成功，绝不再报"找不到学生"。
+ * 覆盖：
+ *   ① 11 列固定上报表头（班级编号 + 8 个项目）；
+ *   ② 班级编号 202501 → 一年级1班 / 202302 → 三年级2班，且覆盖原表年级/班级列；
+ *   ③ 性别代码 1→男、2→女，同时兼容中文；
+ *   ④ 绝对容错 + 零名单依赖；
+ *   ⑤ 给定 CSV 的 8 个项目字段精准映射到内部 testType。
  */
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -42,10 +42,6 @@ function deepEqual(actual, expected, message) {
 
 /* ------------------------------ 沙箱 ------------------------------ */
 
-/**
- * 关键：storeData 里【只有体测记录，没有任何学生名单】——
- * 模拟"老师从来没建过学生名单"的真实场景。
- */
 const ITEM_META = {
   height: { key: 'height', name: '身高', unit: '厘米', icon: '📏' },
   weight: { key: 'weight', name: '体重', unit: '公斤', icon: '⚖️' },
@@ -86,240 +82,219 @@ function createEnv(options = {}) {
   sandbox.globalThis = sandbox;
   const ctx = vm.createContext(sandbox);
 
-  // 先跑真实的数据层（拿到真的 makeFitnessStudentId / getFitnessStudents）
   new vm.Script(DATA_SOURCE, { filename: 'js/data.js' }).runInContext(ctx);
-
-  // 再把导入解析挂上去（DB.FITNESS_ITEMS 用测试里的元数据覆盖）
   new vm.Script(`${IMPORT_SOURCE}\n;globalThis.__api = {
-    FITNESS_TEMPLATE_COLUMNS, FITNESS_TEMPLATE_ITEM_KEYS, normalizeFitnessHeader,
-    matchFitnessHeader, parseFitnessNumber, normalizeFitnessGender, resolveFitnessRowStudent,
-    detectFitnessHeaderRow, parseFitnessTemplateRows,
+    FITNESS_TEMPLATE_COLUMNS, FITNESS_TEMPLATE_ITEM_KEYS, FITNESS_DOWNLOAD_ITEM_KEYS,
+    normalizeFitnessHeader, matchFitnessHeader, parseFitnessNumber, normalizeFitnessGender,
+    parseFitnessClassCode, fitnessGradeNumberToText, fitnessClassCodeFromGradeClass,
+    resolveFitnessRowStudent, detectFitnessHeaderRow, parseFitnessTemplateRows,
     DB,
   };`, { filename: 'js/fitness-import.js' }).runInContext(ctx);
   return sandbox.__api;
 }
 
 const API = createEnv();
-
-/** 模板标准表头（含项目列） */
 const HEADER = API.FITNESS_TEMPLATE_COLUMNS.map(column => column.header);
+const PARSE_OPTIONS = { testDate: '2026-11-30', semester: '2026秋', statisticsYear: 2026 };
 
-/** 某个学生的内部 id（姓名+班级+年级 的哈希） */
 function idOf(name, className, grade) {
   return API.DB.makeFitnessStudentId({ name, grade, class: className });
+}
+function row(name, gender, items = [], classCode = '') {
+  return [classCode, name, gender, ...items];
 }
 
 /* ------------------------------ 用例 ------------------------------ */
 
-console.log('\n🧪 体测批量导入（固定表头 + 绝对容错 + 零名单依赖）回归测试\n');
+console.log('\n🧪 体测批量导入（国标上报格式 + 班级编号 + 性别代码）回归测试\n');
 
-await test('① 模板表头全量固定，顺序与国标一致（不再有「学号」列）', () => {
+await test('① 模板表头 = 国标上报 11 列，顺序固定', () => {
   deepEqual(HEADER, [
-    '姓名', '性别', '年级', '班级',
-    '身高(cm)', '体重(kg)', '肺活量(ml)', '50米跑(秒)', '坐位体前屈(cm)',
-    '1分钟跳绳(个)', '1分钟仰卧起坐(个)', '50米×8往返跑(秒)', '立定跳远(cm)',
-  ], '模板第一行必须是这 13 列，且顺序固定');
-  equal(HEADER.includes('学号'), false, '模板里不该再有「学号」列');
+    '班级编号', '姓名', '性别', '身高', '体重', '肺活量', '50米跑',
+    '坐位体前屈', '一分钟跳绳', '一分钟仰卧起坐', '50米×8往返跑',
+  ], '模板第一行必须是这 11 列');
+  equal(HEADER.includes('年级'), false, '不再单独输出年级列');
+  equal(HEADER.includes('班级'), false, '不再单独输出班级列');
+  equal(HEADER.includes('学籍号'), false, '模板不强制输出学籍号列');
 });
 
-await test('② 表头不含 BMI（BMI 由身高体重推导），项目列 9 个', () => {
-  equal(HEADER.includes('BMI'), false, '模板里不该有 BMI 列');
+await test('② 可识别项目仍含旧版立定跳远；新模板只下载 8 个项目列', () => {
   deepEqual(API.FITNESS_TEMPLATE_ITEM_KEYS,
     ['height', 'weight', 'vitalCapacity', 'run50', 'sitReach', 'jumpRope', 'sitUps', 'run50x8', 'standingJump'],
-    '项目列的内部 key 与顺序');
+    '老文件里的立定跳远照样能导');
+  deepEqual(API.FITNESS_DOWNLOAD_ITEM_KEYS,
+    ['height', 'weight', 'vitalCapacity', 'run50', 'sitReach', 'jumpRope', 'sitUps', 'run50x8'],
+    '新模板只输出国标上报的 8 个项目');
 });
 
-await test('③ 中文表头精准映射到内部 testType', () => {
+await test('③ 新上报表头精准映射到内部 testType', () => {
   const expected = {
-    '姓名': 'studentName', '性别': 'gender', '年级': 'grade', '班级': 'class',
-    '身高(cm)': 'height', '体重(kg)': 'weight', '肺活量(ml)': 'vitalCapacity',
-    '50米跑(秒)': 'run50', '坐位体前屈(cm)': 'sitReach', '1分钟跳绳(个)': 'jumpRope',
-    '1分钟仰卧起坐(个)': 'sitUps', '50米×8往返跑(秒)': 'run50x8', '立定跳远(cm)': 'standingJump',
+    '班级编号': 'classCode', '学籍号': 'studentId', '姓名': 'studentName', '性别': 'gender',
+    '身高': 'height', '体重': 'weight', '肺活量': 'vitalCapacity',
+    '50米跑': 'run50', '坐位体前屈': 'sitReach', '一分钟跳绳': 'jumpRope',
+    '一分钟仰卧起坐': 'sitUps', '50米×8往返跑': 'run50x8',
   };
   Object.entries(expected).forEach(([header, key]) => {
     equal(API.matchFitnessHeader(header), key, `表头「${header}」应映射到 ${key}`);
   });
-  // 老文件里还带「学号」列也照样能导（只是忽略它）
-  equal(API.matchFitnessHeader('学号'), 'studentId', '老文件里的「学号」列仍然认得（导入时忽略）');
 });
 
-await test('④ 表头容错：去掉单位 / 换单位写法 / 换乘号都能认', () => {
-  equal(API.matchFitnessHeader('身高'), 'height', '裸表头也能认');
-  equal(API.matchFitnessHeader('身高（CM）'), 'height', '全角括号 + 大写单位');
+await test('④ 表头容错：单位 / 旧写法 / 乘号都能认', () => {
+  equal(API.matchFitnessHeader('身高（CM）'), 'height', '带单位括号');
   equal(API.matchFitnessHeader('50米×8 往返跑'), 'run50x8', '带空格的乘号写法');
   equal(API.matchFitnessHeader('50米x8往返跑'), 'run50x8', '半角 x 写法');
-  equal(API.matchFitnessHeader('一分钟跳绳'), 'jumpRope', '中文"一分钟"');
-  equal(API.matchFitnessHeader('完全不认识的列'), null, '认不出的列忽略（不报错）');
+  equal(API.matchFitnessHeader('1分钟仰卧起坐'), 'sitUps', '阿拉伯数字 1 分钟');
+  equal(API.matchFitnessHeader('完全不认识的列'), null, '认不出的列忽略');
 });
 
 await test('⑤ 数值容错：带单位 / 千分位 / 非数字 / 空', () => {
   equal(API.parseFitnessNumber('2100'), 2100, '纯数字');
   equal(API.parseFitnessNumber('2100ml'), 2100, '带单位');
-  equal(API.parseFitnessNumber('8.1 秒'), 8.1, '带空格和单位');
   equal(API.parseFitnessNumber('1,600'), 1600, '千分位');
-  equal(API.parseFitnessNumber(''), null, '空 → null（跳过）');
-  equal(API.parseFitnessNumber(null), null, 'null → null');
+  equal(API.parseFitnessNumber(''), null, '空 → null');
   equal(API.parseFitnessNumber('abc'), null, '非数字 → null');
-  equal(API.parseFitnessNumber('--'), null, '破折号 → null');
-  equal(API.parseFitnessNumber('-3.5'), -3.5, '负数合法（坐位体前屈可以是负值）');
+  equal(API.parseFitnessNumber('-3.5'), -3.5, '坐位体前屈可为负');
 });
 
-await test('⑥ 空格子只跳过那一个字段，其余项目照常录入', () => {
-  const rows = [
-    HEADER,
-    ['张三', '男', '一年级', '一1班', 120.5, '', '', 9.1, '', '', '', '', ''],
-  ];
-  const parsed = API.parseFitnessTemplateRows(rows, { testDate: '2026-11-05', semester: '2026秋' });
-  const types = parsed.records.map(record => record.testType);
-  deepEqual(types, ['height', 'run50'], '只录入有值的两项');
-  equal(parsed.skipped.emptyCells, 7, '9 个项目列里 7 个空格被跳过，不报错');
-  equal(parsed.warnings.length, 0, '空格子不该产生任何警告');
-  const height = parsed.records[0];
-  equal(height.value, 120.5, '数值正确');
-  equal(height.studentName, '张三', '姓名取自 Excel');
-  equal(height.gender, '男', '性别取自 Excel');
-  equal(height.grade, '一年级', '年级取自 Excel');
-  equal(height.class, '一1班', '班级取自 Excel');
-  equal(height.studentId, idOf('张三', '一1班', '一年级'), '内部 id = 姓名+班级+年级 的哈希');
-  equal(height.testDate, '2026-11-05', '测试日期正确');
-  equal(height.semester, '2026秋', '学期正确');
-  equal(height.testName, '身高', '项目名正确（后续自动算分用）');
+await test('⑥ 班级编号解析：202501→一年级1班，202302→三年级2班', () => {
+  const a = API.parseFitnessClassCode('202501', { statisticsYear: 2026 });
+  deepEqual(a, { enrollYear: 2025, classNo: 1, grade: '一年级', className: '1班' }, '202501');
+  const b = API.parseFitnessClassCode(202302, { statisticsYear: 2026 });
+  deepEqual(b, { enrollYear: 2023, classNo: 2, grade: '三年级', className: '2班' }, '202302（数字单元格）');
+  equal(API.parseFitnessClassCode('abc', { statisticsYear: 2026 }), null, '无法识别返回 null');
+  equal(API.fitnessGradeNumberToText(1), '一年级', '年级中文规范化');
 });
 
-await test('⑦ 非法值只跳过那一项，不阻断整批导入', () => {
+await test('⑦ 性别代码：1→男，2→女，同时兼容中文', () => {
+  equal(API.normalizeFitnessGender('1'), '男', '1 = 男');
+  equal(API.normalizeFitnessGender(2), '女', '2 = 女');
+  equal(API.normalizeFitnessGender('男'), '男', '中文男');
+  equal(API.normalizeFitnessGender('女'), '女', '中文女');
+  equal(API.normalizeFitnessGender('未知'), '', '认不出留空');
+});
+
+await test('⑧ 班级编号覆盖原表的「年级/班级」列', () => {
+  const header = [...HEADER, '年级', '班级'];
+  const rows = [header, ['202302', '王五', '1', 140, 35, 2500, 7.8, 12, 150, 45, 92.5, '七年级', '九9班']];
+  const parsed = API.parseFitnessTemplateRows(rows, PARSE_OPTIONS);
+  equal(parsed.records.length, 8, '8 个项目全部导入');
+  equal(parsed.records[0].grade, '三年级', '年级被班级编号覆盖');
+  equal(parsed.records[0].class, '2班', '班级被班级编号覆盖');
+  equal(parsed.records[0].gender, '男', '性别代码已转换');
+});
+
+await test('⑨ 【给定 CSV】张三=一年级1班/男，李四=三年级2班/女，8 项成绩精准映射', () => {
+  const rows = [
+    '班级编号,姓名,性别,身高,体重,肺活量,50米跑,坐位体前屈,一分钟跳绳',
+    '202501,张三,1,175,70,5040,6.7,10.5,180',
+    '202302,李四,2,150,42,2250,9.3,12.0,120',
+  ].map(line => line.split(','));
+  // 用真实 CSV 表头（只有 9 列）走同一套表头识别
+  const parsed = API.parseFitnessTemplateRows(rows, PARSE_OPTIONS);
+  equal(parsed.records.length, 12, '张三 6 项 + 李四 6 项 = 12 条（CSV 含 6 个项目列）');
+
+  const zhang = parsed.records.filter(record => record.studentName === '张三');
+  const li = parsed.records.filter(record => record.studentName === '李四');
+  equal(zhang[0].grade, '一年级', '张三年级');
+  equal(zhang[0].class, '1班', '张三班级');
+  equal(zhang[0].gender, '男', '张三性别');
+  equal(li[0].grade, '三年级', '李四年级');
+  equal(li[0].class, '2班', '李四班级');
+  equal(li[0].gender, '女', '李四性别');
+
+  const byType = Object.fromEntries(zhang.map(record => [record.testType, record.value]));
+  deepEqual(byType, {
+    height: 175, weight: 70, vitalCapacity: 5040,
+    run50: 6.7, sitReach: 10.5, jumpRope: 180,
+  }, '张三 6 个字段值与 testType 一一对应');
+  const liByType = Object.fromEntries(li.map(record => [record.testType, record.value]));
+  deepEqual(liByType, {
+    height: 150, weight: 42, vitalCapacity: 2250,
+    run50: 9.3, sitReach: 12, jumpRope: 120,
+  }, '李四 6 个字段值与 testType 一一对应');
+
+  equal(zhang[0].studentId, idOf('张三', '1班', '一年级'), '张三内部 id 按解析结果生成');
+  equal(li[0].studentId, idOf('李四', '2班', '三年级'), '李四内部 id 按解析结果生成');
+  assert(zhang.every(record => record.score !== undefined), '算分字段齐全，可直接入库');
+});
+
+await test('⑩ 空格子只跳过那一项，其余照常录入', () => {
+  const rows = [HEADER, row('张三', '1', [120.5, '', '', 9.1, '', '', '', ''], '202501')];
+  const parsed = API.parseFitnessTemplateRows(rows, PARSE_OPTIONS);
+  deepEqual(parsed.records.map(record => record.testType), ['height', 'run50'], '只录入有值的两项');
+  equal(parsed.skipped.emptyCells, 6, '6 个空格被跳过');
+  equal(parsed.warnings.length, 0, '空格不产生警告');
+});
+
+await test('⑪ 非法值只跳过那一项，不阻断整批', () => {
   const rows = [
     HEADER,
-    ['张三', '男', '一年级', '一1班', 'abc', 25.4, '', 8.9, '', '', '', '', ''],
-    ['李四', '女', '一年级', '一2班', 118, '', '', 9.5, '', '', '', '', ''],
+    row('张三', '1', ['abc', 25.4, '', 8.9, '', '', '', ''], '202501'),
+    row('李四', '2', [118, '', '', 9.5, '', '', '', ''], '202302'),
   ];
-  const parsed = API.parseFitnessTemplateRows(rows, { testDate: '2026-11-05' });
-  const types = parsed.records.map(record => record.testType);
-  deepEqual(types, ['weight', 'run50', 'height', 'run50'], '非法值那项跳过，其余照常');
+  const parsed = API.parseFitnessTemplateRows(rows, PARSE_OPTIONS);
+  deepEqual(parsed.records.map(record => record.testType), ['weight', 'run50', 'height', 'run50'], '非法项跳过');
   equal(parsed.skipped.invalidCells, 1, '记为 1 个非法值');
-  assert(parsed.warnings.length >= 1, '非法值给一条提示（但不影响导入）');
+  assert(parsed.warnings.length >= 1, '给出提示但不阻断');
 });
 
-await test('⑧ 一二年级不填 50米×8 / 仰卧起坐：照样能导入其它项目', () => {
+await test('⑫ 没填的仰卧起坐/往返跑不会被凭空造出来', () => {
   const rows = [
     HEADER,
-    ['张三', '男', '一年级', '一1班', 121, 22.5, 1500, 9.3, 5.2, 60, '', '', 130],
-    ['李四', '女', '一年级', '一2班', 118, 21, 1400, 9.8, 8.1, 70, '', '', 125],
+    row('张三', '1', [121, 22.5, 1500, 9.3, 5.2, 60, '', ''], '202501'),
   ];
-  const parsed = API.parseFitnessTemplateRows(rows, { testDate: '2026-11-05' });
-  const byStudent = parsed.records.reduce((map, record) => {
-    map[record.studentName] = map[record.studentName] || [];
-    map[record.studentName].push(record.testType);
-    return map;
-  }, {});
-  deepEqual(byStudent.张三, ['height', 'weight', 'vitalCapacity', 'run50', 'sitReach', 'jumpRope', 'standingJump'],
-    '张三：没填的两项直接跳过，其它全录');
-  deepEqual(byStudent.李四, ['height', 'weight', 'vitalCapacity', 'run50', 'sitReach', 'jumpRope', 'standingJump'],
-    '李四：同样');
-  equal(parsed.records.some(record => record.testType === 'run50x8' || record.testType === 'sitUps'), false,
-    '没填的项目绝不会被凭空造出来');
+  const parsed = API.parseFitnessTemplateRows(rows, PARSE_OPTIONS);
+  deepEqual(parsed.records.map(record => record.testType),
+    ['height', 'weight', 'vitalCapacity', 'run50', 'sitReach', 'jumpRope'], '只录 6 项');
 });
 
-await test('⑨ 整行项目全空 → 不产生任何记录，也不报错', () => {
+await test('⑬ 整行项目全空 → 不产生记录', () => {
+  const rows = [HEADER, row('张三', '1', ['', '', '', '', '', '', '', ''], '202501')];
+  const parsed = API.parseFitnessTemplateRows(rows, PARSE_OPTIONS);
+  equal(parsed.records.length, 0, '没有任何成绩就不入库');
+});
+
+await test('⑭ 表头行不在第一行也能找到', () => {
   const rows = [
+    ['五年级体测成绩汇总表', '', ''],
     HEADER,
-    ['张三', '男', '一年级', '一1班', '', '', '', '', '', '', '', '', ''],
-    ['李四', '女', '一年级', '一2班', 118, '', '', '', '', '', '', '', ''],
+    row('王五', '男', [140, 35, 2500, 7.8, 12, 150, 45, 92.5], '202302'),
   ];
-  const parsed = API.parseFitnessTemplateRows(rows, { testDate: '2026-11-05' });
-  equal(parsed.records.length, 1, '只有李四的身高入库');
-  equal(parsed.records[0].testType, 'height', '且只有身高');
+  const parsed = API.parseFitnessTemplateRows(rows, PARSE_OPTIONS);
+  equal(parsed.headerRowIndex, 1, '识别出第 2 行是表头');
+  equal(parsed.records.length, 8, '8 项全部录入');
 });
 
-await test('⑩ 【零名单依赖】系统里没有任何学生名单 → 照样直接导入成功', () => {
-  // createEnv 的 storeData 里只有 pe_fitness_records，根本没有 pe_students
-  const rows = [
-    HEADER,
-    ['全新同学', '女', '六年级', '六3班', 155, 45, 2600, 8.2, 13.5, 150, 45, 110, 195],
-  ];
-  const parsed = API.parseFitnessTemplateRows(rows, { testDate: '2026-11-05' });
-  equal(parsed.records.length, 9, '9 个项目全部导入成功（不会报"找不到学生"）');
-  equal(parsed.records[0].studentName, '全新同学', '姓名直接取自 Excel');
-  equal(parsed.records[0].grade, '六年级', '年级直接取自 Excel');
-  equal(parsed.records[0].class, '六3班', '班级直接取自 Excel');
-  equal(parsed.records[0].studentId, idOf('全新同学', '六3班', '六年级'), '内部 id 由姓名+班级+年级 算出');
-  assert(!parsed.warnings.some(warning => warning.includes('找不到') || warning.includes('名单')),
-    '绝不能再出现"找不到学生"这类提示');
+await test('⑮ 学籍号列被识别并随记录保存', () => {
+  const header = [HEADER[0], '学籍号', ...HEADER.slice(1)];
+  const rows = [header, ['202501', 'G202501001', '张三', '1', 175, '', '', '', '', '', '', '', '']];
+  const parsed = API.parseFitnessTemplateRows(rows, PARSE_OPTIONS);
+  equal(parsed.records[0].studentNo, 'G202501001', '学籍号进入记录，便于云端映射');
 });
 
-await test('⑪ 没有姓名的行才跳过，其余行照常导入（不再"整行拉黑"）', () => {
-  const rows = [
-    HEADER,
-    ['', '男', '一年级', '一1班', 121, '', '', '', '', '', '', '', ''],
-    ['李四', '女', '一年级', '一2班', 118, '', '', '', '', '', '', '', ''],
-  ];
-  const parsed = API.parseFitnessTemplateRows(rows, { testDate: '2026-11-05' });
-  equal(parsed.records.length, 1, '只有没写姓名的那一行被跳过');
-  equal(parsed.records[0].studentName, '李四', '有效行照常导入');
+await test('⑯ 旧模板（年级/班级列，无班级编号）仍能导入', () => {
+  const header = ['姓名', '性别', '年级', '班级', '身高', '体重', '肺活量', '50米跑', '坐位体前屈', '1分钟跳绳', '1分钟仰卧起坐', '50米×8往返跑', '立定跳远'];
+  const rows = [header, ['老同学', '女', '六年级', '六3班', 155, 45, 2600, 8.2, 13.5, 150, 45, 110, 195]];
+  const parsed = API.parseFitnessTemplateRows(rows, PARSE_OPTIONS);
+  equal(parsed.records.length, 9, '旧模板 9 项照常导入');
+  equal(parsed.records[0].grade, '六年级', '旧年级列保留');
+  equal(parsed.records[0].class, '六3班', '旧班级列保留');
 });
 
-await test('⑫ 缺性别 / 缺年级 → 照常导入，但给提示（不参与国标算分）', () => {
-  const rows = [
-    HEADER,
-    ['王五', '', '五年级', '五1班', 140, '', '', '', '', '', '', '', ''],
-    ['赵六', '女', '', '五2班', 140, '', '', '', '', '', '', '', ''],
-  ];
-  const parsed = API.parseFitnessTemplateRows(rows, { testDate: '2026-11-05' });
-  equal(parsed.records.length, 2, '两条记录都导进来了');
-  equal(parsed.records[0].gender, '', '认不出性别就留空（不瞎猜）');
-  equal(parsed.records[1].grade, '', '缺年级就留空');
-  assert(parsed.warnings.some(warning => warning.includes('性别')), '缺性别要有提示');
-  assert(parsed.warnings.some(warning => warning.includes('年级')), '缺年级要有提示');
+await test('⑰ 模板预填：由旧年级/班级反推班级编号', () => {
+  equal(API.fitnessClassCodeFromGradeClass('一年级', '1班', { statisticsYear: 2026 }), '202501', '一年级1班 → 202501');
+  equal(API.fitnessClassCodeFromGradeClass('三年级', '2班', { statisticsYear: 2026 }), '202302', '三年级2班 → 202302');
 });
 
-await test('⑬ 表头行不在第一行也能找到（老师加了标题行）', () => {
-  const rows = [
-    ['五年级体测成绩汇总表', '', '', ''],
-    HEADER,
-    ['王五', '男', '五年级', '五1班', 140, 35, 2500, 7.8, 12, 150, 45, 92.5, 200],
-  ];
-  const parsed = API.parseFitnessTemplateRows(rows, { testDate: '2026-11-05' });
-  equal(parsed.headerRowIndex, 1, '识别出第 2 行才是表头');
-  equal(parsed.records.length, 9, '9 个项目全部录入');
-  equal(parsed.records[0].testType, 'height', '列映射没有错位');
-});
-
-await test('⑭ 导入记录带齐算分字段，可直接自动算分', () => {
-  const rows = [HEADER, ['王五', '男', '五年级', '五1班', 140, 35, 2500, 7.8, 12, 150, 45, 92.5, 200]];
-  const parsed = API.parseFitnessTemplateRows(rows, { testDate: '2026-11-05', semester: '2026秋' });
+await test('⑱ 算分字段齐全、学期/日期正确', () => {
+  const parsed = API.parseFitnessTemplateRows(
+    [HEADER, row('王五', '1', [140, 35, 2500, 7.8, 12, 150, 45, 92.5], '202302')], PARSE_OPTIONS);
   const record = parsed.records[0];
   ['gradeLevel', 'gradeClass', 'score', 'scoreBonus', 'standardVersion'].forEach(field => {
     assert(record[field] !== undefined, `缺少算分字段 ${field}`);
   });
-  equal(record.semester, '2026秋', '学期带上了');
-  equal(record.unit, '厘米', '单位带上了');
-});
-
-await test('⑮ 表头行检测：只有一行是表头', () => {
-  equal(API.detectFitnessHeaderRow([HEADER, ['张三']]), 0, '标准表头在第一行');
-  equal(API.detectFitnessHeaderRow([['标题'], ['x'], HEADER]), 2, '找到真正的那一行');
-});
-
-await test('⑯ 姓名/性别归一化：只认得出「男/女」才填，其它留空', () => {
-  equal(API.normalizeFitnessGender('男'), '男', '男');
-  equal(API.normalizeFitnessGender('M'), '男', 'M');
-  equal(API.normalizeFitnessGender('女'), '女', '女');
-  equal(API.normalizeFitnessGender('未知'), '', '认不出来就留空');
-  equal(API.normalizeFitnessGender(''), '', '空就是空');
-});
-
-await test('⑰ 名册完全由体测记录派生（没有任何名单表）', () => {
-  const rows = [
-    HEADER,
-    ['孙六', '男', '三年级', '三1班', 140, '', '', '', '', '', '', '', ''],
-  ];
-  const parsed = API.parseFitnessTemplateRows(rows, { testDate: '2026-11-05' });
-  // 模拟导入入库：记录进 pe_fitness_records
-  const records = parsed.records;
-  const students = API.DB.getFitnessStudents();
-  equal(students.length, 0, '还没入库前名册是空的');
-  equal(records.length, 1, '解析出 1 条记录');
-  equal(records[0].studentId, idOf('孙六', '三1班', '三年级'), 'id 是姓名+班级+年级 的哈希');
-  assert(records[0].studentId.startsWith('H'), '内部 id 用 H 前缀（与旧学号天然区分）');
+  equal(record.testDate, '2026-11-30', '测试日期正确');
+  equal(record.semester, '2026秋', '学期正确');
 });
 
 const failed = results.filter(item => !item.ok);

@@ -20,40 +20,42 @@
  * 一、模板列定义（全量固定表头）
  * ========================================================================== */
 
-/** 项目列 → 内部 testType（顺序 = 模板里的列顺序） */
+/** 所有可识别的项目列（含旧模板的立定跳远，老文件照样能导） */
 const FITNESS_TEMPLATE_ITEM_KEYS = [
   'height', 'weight', 'vitalCapacity', 'run50', 'sitReach',
   'jumpRope', 'sitUps', 'run50x8', 'standingJump',
 ];
 
 /**
- * 模板列（role=basic 是学生基本信息，role=item 是体测项目）
- * ⚠️ 顺序即模板里的列顺序，别随便调整（老师已经按这个顺序填过了）。
- * ℹ️ 已去掉「学号」列 —— 现在只要姓名 + 性别 + 年级 + 班级就能导入。
+ * 🆕《国家学生体质健康标准》上报模板：11 列固定表头。
+ * 年级/班级不再单独填 —— 由「班级编号」自动解析，忽略原表里的年级/班级列。
  */
 const FITNESS_TEMPLATE_COLUMNS = [
+  { key: 'classCode', header: '班级编号', role: 'basic' },
   { key: 'studentName', header: '姓名', role: 'basic' },
   { key: 'gender', header: '性别', role: 'basic' },
-  { key: 'grade', header: '年级', role: 'basic' },
-  { key: 'class', header: '班级', role: 'basic' },
-  { key: 'height', header: '身高(cm)', role: 'item' },
-  { key: 'weight', header: '体重(kg)', role: 'item' },
-  { key: 'vitalCapacity', header: '肺活量(ml)', role: 'item' },
-  { key: 'run50', header: '50米跑(秒)', role: 'item' },
-  { key: 'sitReach', header: '坐位体前屈(cm)', role: 'item' },
-  { key: 'jumpRope', header: '1分钟跳绳(个)', role: 'item' },
-  { key: 'sitUps', header: '1分钟仰卧起坐(个)', role: 'item' },
-  { key: 'run50x8', header: '50米×8往返跑(秒)', role: 'item' },
-  { key: 'standingJump', header: '立定跳远(cm)', role: 'item' },
+  { key: 'height', header: '身高', role: 'item' },
+  { key: 'weight', header: '体重', role: 'item' },
+  { key: 'vitalCapacity', header: '肺活量', role: 'item' },
+  { key: 'run50', header: '50米跑', role: 'item' },
+  { key: 'sitReach', header: '坐位体前屈', role: 'item' },
+  { key: 'jumpRope', header: '一分钟跳绳', role: 'item' },
+  { key: 'sitUps', header: '一分钟仰卧起坐', role: 'item' },
+  { key: 'run50x8', header: '50米×8往返跑', role: 'item' },
 ];
+
+/** 新模板里真正要填的项目列（不含旧模板遗留的立定跳远） */
+const FITNESS_DOWNLOAD_ITEM_KEYS = FITNESS_TEMPLATE_COLUMNS
+  .filter(column => column.role === 'item').map(column => column.key);
 
 /**
  * 表头别名（导入时用来精准识别"老师自己改过的表头"）。
  * 归一化后会去掉括号里的单位，所以"身高(cm)"和"身高"都能认。
- * ℹ️ 学号只作兼容保留（老文件里还有这一列也照样能导），新模板不再输出它。
+ * 老文件里的学号/年级/班级列仍认得，但只要填了「班级编号」就以解析结果为准。
  */
 const FITNESS_TEMPLATE_ALIASES = {
-  studentId: ['学号', '学生学号', '编号', '学籍号'],
+  classCode: ['班级编号', '班级代码', '班级编码', '班号'],
+  studentId: ['学籍号', '学号', '学生学号', '编号'],
   studentName: ['姓名', '名字', '学生姓名'],
   gender: ['性别'],
   grade: ['年级'],
@@ -63,8 +65,8 @@ const FITNESS_TEMPLATE_ALIASES = {
   vitalCapacity: ['肺活量', '最大肺活量'],
   run50: ['50米跑', '五十米跑', '50米', '50米冲刺'],
   sitReach: ['坐位体前屈', '体前屈', '坐位体前屈成绩'],
-  jumpRope: ['1分钟跳绳', '一分钟跳绳', '跳绳', '跳绳1分钟'],
-  sitUps: ['1分钟仰卧起坐', '一分钟仰卧起坐', '仰卧起坐', '仰卧起坐1分钟'],
+  jumpRope: ['一分钟跳绳', '1分钟跳绳', '跳绳', '跳绳1分钟'],
+  sitUps: ['一分钟仰卧起坐', '1分钟仰卧起坐', '仰卧起坐', '仰卧起坐1分钟'],
   run50x8: ['50米×8往返跑', '50米x8往返跑', '50米8往返跑', '50×8往返跑', '50米×8', '往返跑'],
   standingJump: ['立定跳远'],
   BMI: ['bmi', '身体质量指数', '体质指数'],
@@ -159,13 +161,61 @@ function parseFitnessNumber(raw) {
  * 四、从表格行里直接解析学生信息（不查任何名单）
  * ========================================================================== */
 
-/** 性别归一化：认不出来的就留空（该条记录不参与国标算分，但照常导入） */
+/** 性别归一化：数字 1 → 男，2 → 女；同时兼容中文/英文写法 */
 function normalizeFitnessGender(text) {
-  const value = String(text ?? '').trim();
+  const value = String(text ?? '').trim().replace(/\.0$/, '');
   if (!value) return '';
   if (/^(男|男性|male|m|boy|1)$/i.test(value)) return '男';
   if (/^(女|女性|female|f|girl|2)$/i.test(value)) return '女';
   return '';
+}
+
+const FITNESS_CHINESE_NUMERALS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+
+/** 数字年级 → 中文年级（一年级 … 六年级） */
+function fitnessGradeNumberToText(number) {
+  const value = Number(number);
+  if (!Number.isFinite(value) || value < 1) return '';
+  return FITNESS_CHINESE_NUMERALS[value] ? `${FITNESS_CHINESE_NUMERALS[value]}年级` : `${value}年级`;
+}
+
+/** 中文/数字年级 → 年级序号（用于给旧模板预填班级编号） */
+function fitnessGradeTextToNumber(text) {
+  const value = String(text ?? '').trim();
+  const chineseIndex = FITNESS_CHINESE_NUMERALS.indexOf(value.replace(/年级$/, ''));
+  if (chineseIndex > 0) return chineseIndex;
+  const number = Number(value.replace(/年级$/, ''));
+  return Number.isFinite(number) && number > 0 ? number : 0;
+}
+
+/**
+ * 🆕 智能解析「班级编号」：前 4 位入学年份，后 2 位班级序号。
+ * 统计年份 - 入学年份 = 年级序号（与需求一致：2026 - 2025 = 1 → 一年级）。
+ * @returns {{enrollYear:number, classNo:number, grade:string, className:string}|null}
+ */
+function parseFitnessClassCode(raw, options = {}) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  const digits = text.replace(/\D/g, '');
+  if (digits.length < 6) return null;
+  const enrollYear = Number(digits.slice(0, 4));
+  const classNo = Number(digits.slice(4, 6));
+  if (!Number.isFinite(enrollYear) || !Number.isFinite(classNo) || classNo < 1) return null;
+  const statisticsYear = Number(options.statisticsYear) || new Date().getFullYear();
+  const gradeNumber = statisticsYear - enrollYear;
+  const grade = fitnessGradeNumberToText(gradeNumber);
+  if (!grade || gradeNumber > 6) return null;
+  return { enrollYear, classNo, grade, className: `${classNo}班` };
+}
+
+/** 由旧数据里的年级/班级反推班级编号（模板预填用） */
+function fitnessClassCodeFromGradeClass(grade, className, options = {}) {
+  const gradeNumber = fitnessGradeTextToNumber(grade);
+  const classMatch = String(className ?? '').match(/(\d+)/);
+  if (!gradeNumber || !classMatch) return '';
+  const statisticsYear = Number(options.statisticsYear) || new Date().getFullYear();
+  const enrollYear = statisticsYear - gradeNumber;
+  return `${enrollYear}${String(Number(classMatch[1])).padStart(2, '0')}`;
 }
 
 /**
@@ -182,7 +232,7 @@ function resolveFitnessRowStudent(info) {
   const studentId = typeof DB !== 'undefined' && typeof DB.makeFitnessStudentId === 'function'
     ? DB.makeFitnessStudentId({ name, grade, class: className })
     : `H${name}|${className}|${grade}`;
-  return { id: studentId, name, gender, grade, class: className };
+  return { id: studentId, name, gender, grade, class: className, studentNo: info?.studentId || '' };
 }
 
 /* ==========================================================================
@@ -242,16 +292,29 @@ function parseFitnessTemplateRows(rows, options = {}) {
     if (isBlank) { skipped.emptyRows += 1; continue; }
 
     // ① 先取出这一行的基本信息
-    const info = { studentId: '', studentName: '', gender: '', grade: '', className: '' };
+    const info = { classCode: '', studentId: '', studentName: '', gender: '', grade: '', className: '' };
     columnMap.forEach((key, col) => {
       if (!key) return;
       const text = String(row[col] ?? '').trim();
-      if (key === 'studentId') info.studentId = text;
+      if (key === 'classCode') info.classCode = text;
+      else if (key === 'studentId') info.studentId = text;
       else if (key === 'studentName') info.studentName = text;
       else if (key === 'gender') info.gender = text;
       else if (key === 'grade') info.grade = text;
       else if (key === 'class') info.className = text;
     });
+
+    /* 🆕 班级编号优先：前 4 位入学年份 + 后 2 位班级序号。
+       只要填了班级编号，就忽略原表里的「年级 / 班级」列。 */
+    if (info.classCode) {
+      const parsedClass = parseFitnessClassCode(info.classCode, { statisticsYear: options.statisticsYear });
+      if (parsedClass) {
+        info.grade = parsedClass.grade;
+        info.className = parsedClass.className;
+      } else {
+        warnings.push(`第${r + 1}行「${info.studentName || '未知'}」的班级编号「${info.classCode}」无法识别，已沿用表里的年级/班级`);
+      }
+    }
 
     // ② 这一行自带学生信息（没有姓名才跳过）
     const student = resolveFitnessRowStudent(info);
@@ -293,6 +356,7 @@ function parseFitnessTemplateRows(rows, options = {}) {
         : {};
       records.push({
         studentId: student.id,
+        studentNo: student.studentNo,
         studentName: student.name,
         gender: student.gender,
         grade: student.grade,
@@ -342,7 +406,7 @@ function getFitnessExportStudents() {
   return list;
 }
 
-/** 下载成绩模板（全量固定表头，XLSX；已删除「学号」列） */
+/** 下载成绩模板（《国家学生体质健康标准》上报格式：11 列固定表头） */
 function downloadTemplate() {
   if (typeof XLSX === 'undefined') {
     showToast('Excel 组件还没加载，请稍后再试', 'error');
@@ -353,25 +417,24 @@ function downloadTemplate() {
   const data = [header];
   students.forEach(student => {
     data.push([
+      student.classCode || fitnessClassCodeFromGradeClass(student.grade, student.class),
       student.name || '',
       student.gender || '',
-      student.grade || '',
-      student.class || '',
-      '', '', '', '', '', '', '', '', '',      // 9 个项目列留空
+      ...FITNESS_DOWNLOAD_ITEM_KEYS.map(() => ''),   // 8 个项目列留空
     ]);
   });
 
   const ws = XLSX.utils.aoa_to_sheet(data);
   ws['!cols'] = FITNESS_TEMPLATE_COLUMNS.map(column => ({
-    wch: column.role === 'basic' ? 12 : 14,
+    wch: column.key === 'classCode' ? 14 : (column.role === 'basic' ? 12 : 16),
   }));
 
   // 第二张表：填表说明（老师照着填，别改表头）
   const guide = [
-    ['体测成绩录入模板 · 填表说明'],
+    ['体测成绩上报模板 · 填表说明（国家学生体质健康标准）'],
     [''],
     ['项目', '单位', '说明'],
-    ...FITNESS_TEMPLATE_ITEM_KEYS.map(key => {
+    ...FITNESS_DOWNLOAD_ITEM_KEYS.map(key => {
       const item = DB.FITNESS_ITEMS.find(entry => entry.key === key);
       const note = (key === 'run50x8' || key === 'sitUps') ? '一年级、二年级可以不填，留空即可' : '';
       return [item?.name || key, item?.unit || '', note];
@@ -380,9 +443,10 @@ function downloadTemplate() {
     ['重要提醒', '', ''],
     ['1', '不要修改第一行的表头文字', '系统按表头识别每一列'],
     ['2', '没测的项目留空就行', '留空的格子会被直接跳过，不影响其它项目导入'],
-    ['3', '只要有姓名就能导', '不需要先建学生名单，姓名+性别+年级+班级填好即可；同名同班会被视为同一人'],
-    ['4', '只填数值', '例如肺活量填 2100，不要填 2100ml'],
-    ['5', '性别和年级建议填', '这两项是国标算分依据，缺了成绩照样导入，但不参与国标算分'],
+    ['3', '班级编号必填', '前 4 位是入学年份、后 2 位是班级序号，如 202501 → 一年级1班；202302 → 三年级2班。系统会自动忽略原表里的「年级/班级」列'],
+    ['4', '性别填 1 或 2', '1 = 男，2 = 女；直接填「男/女」也可以'],
+    ['5', '只填数值', '例如肺活量填 2100，不要填 2100ml'],
+    ['6', '学籍号可加列', '需要学籍号时可在任意位置加一列「学籍号」，系统会识别并随记录保存'],
   ];
   const guideWs = XLSX.utils.aoa_to_sheet(guide);
   guideWs['!cols'] = [{ wch: 22 }, { wch: 10 }, { wch: 52 }];
@@ -451,11 +515,13 @@ function openBatchImport() {
         <strong>怎么用：</strong>
         <ol>
           <li>选好测试日期（整批成绩用同一个日期）</li>
-          <li>点「下载成绩模板」——表头是固定的全部国标项目，跟年级无关</li>
-          <li>在 Excel 里填成绩：<b>没测的项目直接留空</b>，留空不会报错、也不会影响其它项目</li>
+          <li>点「下载成绩模板」——按《国家学生体质健康标准》上报格式固定 11 列</li>
+          <li>填 <b>班级编号</b>（如 202501 = 一年级1班，202302 = 三年级2班）；原表里的年级/班级列会被自动忽略</li>
+          <li>性别可填 <b>1=男 / 2=女</b>，也可直接填「男/女」；没测的项目直接留空</li>
           <li>点「上传填好的模板」→ 预览确认 → 导入</li>
         </ol>
         <p class="fitness-import-guide-note">
+          班级编号前 4 位是入学年份、后 2 位是班级序号；年级按「统计年份 − 入学年份」自动推算。
           一二年级不需要 <b>50米×8往返跑</b> / <b>1分钟仰卧起坐</b>，留空即可；
           任何一格为空或不是数字，系统都只跳过那一项，其余照常导入。
         </p>
