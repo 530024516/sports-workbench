@@ -99,16 +99,17 @@ function makeFakeSupabase(initial = {}, options = {}) {
   const client = {
     from(name) {
       const rows = rowsOf(name);
-      let pending = { op: 'select', filters: [] };
+      let pending = { op: 'select', filters: [], range: null };
       const api = {
         select() {
           accesses.push({ op: 'select', table: name });
-          pending = { op: 'select', filters: [] };
+          pending = { op: 'select', filters: [], range: null };
           return api;
         },
-        /* readAllData / readKey 的链式调用：假 client 只需让链路走通 */
+        /* readAllData / readKey 的链式调用：range 必须真实切片，否则分页测试测不出来 */
         order() { return api; },
         limit() { return api; },
+        range(start, end) { pending.range = [start, end]; return api; },
         maybeSingle: async () => ({ data: [...rows.values()][0] || null, error: null }),
         upsert(payload, upsertOptions) {
           accesses.push({ op: 'upsert', table: name });
@@ -157,7 +158,9 @@ function makeFakeSupabase(initial = {}, options = {}) {
         then(onOk, onErr) {
           let result = { data: null, error: null };
           if (pending.op === 'select') {
-            result = { data: [...rows.values()].map(row => ({ id: row.id, data: row.data, updated_at: row.updated_at })), error: null };
+            let all = [...rows.values()].map(row => ({ id: row.id, data: row.data, updated_at: row.updated_at }));
+            if (Array.isArray(pending.range)) all = all.slice(pending.range[0], pending.range[1] + 1);
+            result = { data: all, error: null };
           } else if (pending.op === 'delete') {
             const inFilter = pending.filters.find(item => Array.isArray(item.values));
             /* 整表 DELETE：purgeRetiredKeys 用 neq('id', 哨兵) 命中全部真实行 */
@@ -652,6 +655,28 @@ await test('㉛ inspect 诊断 + 接口层 POST：都认得 pe_students 已退�
   equal(payload?.report?.[0]?.status, 'retired', '接口层明确回 retired，不谎报 ok');
   equal(payload?.report?.[0]?.rejected, true, '接口层明确回「写入被拒绝」');
   equal(payload?.report?.[0]?.count, 0, '绝不能回 count:1');
+});
+
+await test('㉜ 大表分页：4735 行必须全部拉回（Supabase 默认 1000 行上限不再截断）', async () => {
+  const rows = Array.from({ length: 4735 }, (_, i) => ({ id: `F${i}`, data: { no: i } }));
+  const { client, accesses } = makeFakeSupabase({ fitness_records: rows });
+  const result = await readKey(client, 'pe_fitness_records', STORE_SCHEMA.pe_fitness_records);
+  equal(result.length, 4735, '4735 行一行都不能少');
+  equal(result[4734]?.no, 4734, '最后一行也要读到');
+  const selects = accesses.filter(item => item.op === 'select' && item.table === 'fitness_records').length;
+  assert(selects >= 5, `必须多次分页拉取（实际 ${selects} 次 SELECT）`);
+});
+
+await test('㉝ 清空 4735 行：直接 DELETE 全表并校验 COUNT=0，绝不能只删 1000 行', async () => {
+  const rows = Array.from({ length: 4735 }, (_, i) => ({ id: `F${i}`, data: { no: i } }));
+  const { client, rowsOf, accesses } = makeFakeSupabase({ fitness_records: rows });
+  const result = await writeCollectionRows(client, 'fitness_records', [], { clear: true });
+  equal(rowsOf('fitness_records').size, 0, '4735 行必须一行不剩');
+  equal(result.removed, 4735, '删除报告也要如实返回 4735');
+  const deletes = accesses.filter(item => item.op === 'delete' && item.table === 'fitness_records');
+  assert(deletes.length >= 1, '必须真的发出 DELETE');
+  const idSelects = accesses.filter(item => item.op === 'select' && item.table === 'fitness_records').length;
+  assert(idSelects <= 2, `只允许 COUNT 校验，不许再拉回全部 ID（实际 ${idSelects} 次 SELECT）`);
 });
 
 const failed = results.filter(result => !result.ok);

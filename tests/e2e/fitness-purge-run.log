@@ -1,0 +1,181 @@
+[server:err] ◇ injected env (0) from .env
+[server:err] ◇ injected env (0) from .env
+[server:err] ◇ injected env (5) from .env.local
+[server] 体育教师工作台运行中: http://localhost:5341
+[server] 数据存储: Supabase（anon key）
+[server] [Supabase] 🧹 退役键清理：0 行历史脏数据已物理删除（云端已无残留）
+[server] [Supabase] 读取表 fitness_records（pe_fitness_records）耗时 108 ms
+[server] [Supabase] 读取表 attendance（pe_attendance）耗时 121 ms
+[server] [Supabase] 读取表 lesson_plans（pe_lesson_plans）耗时 127 ms
+[server] [Supabase] 读取表 resources（pe_resources）耗时 125 ms
+[server] [Supabase] 读取表 courses（pe_courses）耗时 108 ms
+[server] [Supabase] 读取表 todos（pe_todos_v1）耗时 101 ms
+[server] [Supabase] 读取表 fitness_logs（pe_fitness_weekly_log_v1）耗时 127 ms
+[server] [Supabase] 读取表 course_schedule（pe_schedule_v1）耗时 108 ms
+[server] [Supabase] 读取表 offline_resources（pe_offline_resources_v1）耗时 123 ms
+[server] [Supabase] 读取表 sports_meet（pe_sports_meet_v1）耗时 131 ms
+[server] [Supabase] 读取表 app_settings（pe_sports_meet_events_v1）耗时 91 ms
+[server] [Supabase] 读取表 app_settings（pe_meet_template_config_v1）耗时 131 ms
+[server] [Supabase] 读取表 app_settings（pe_week_mode）耗时 105 ms
+[server] [Supabase] 读取表 app_settings（pe_workbench_display_settings_v1）耗时 106 ms
+[server] [Supabase] 读取表 app_settings（sportsMeetTitle）耗时 90 ms
+[server] [Supabase] 全部表读取完成，总耗时 1706 ms（成功 15/15，失败/跳过 0）
+✅ 服务端已连接 Supabase — mode=supabase
+📦 已备份云端体测数据 0 行 → /Users/dengyinhong/Documents/3 Resources/AI项目/体育教师工作台/tests/e2e/fitness-cloud-backup-1796012316769.json
+✅ 云端备份非空（避免误清空真实数据） — 备份 0 行；如确认云端本来就空，请设置 E2E_ALLOW_EMPTY_BACKUP=1
+[server] [Supabase] ✅ 写入成功 key=pe_fitness_records table=fitness_records count=3 | value 504 字符 / 584 字节 | 前 100 字符：[{"id":"e2e-purge-1","name":"E2E测试学生甲","studentId":"E2E-1","gender":"男","grade":"七年级","class":"1班","
+✅ 云端假数据写入成功 — [{"key":"pe_fitness_records","table":"fitness_records","count":3,"written":3,"removed":0,"keptConcurrent":0,"status":"ok"}]
+[server] [Supabase] 读取表 fitness_records（pe_fitness_records）耗时 99 ms
+[server] [Supabase] 读取表 attendance（pe_attendance）耗时 104 ms
+[server] [Supabase] 读取表 lesson_plans（pe_lesson_plans）耗时 129 ms
+[server] [Supabase] 读取表 resources（pe_resources）耗时 111 ms
+[server] [Supabase] 读取表 courses（pe_courses）耗时 115 ms
+[server] [Supabase] 读取表 todos（pe_todos_v1）耗时 92 ms
+[server] [Supabase] 读取表 fitness_logs（pe_fitness_weekly_log_v1）耗时 105 ms
+[server] [Supabase] 读取表 course_schedule（pe_schedule_v1）耗时 100 ms
+[server] [Supabase] 读取表 offline_resources（pe_offline_resources_v1）耗时 127 ms
+[server] [Supabase] 读取表 sports_meet（pe_sports_meet_v1）耗时 131 ms
+[server] [Supabase] 读取表 app_settings（pe_sports_meet_events_v1）耗时 91 ms
+[server] [Supabase] 读取表 app_settings（pe_meet_template_config_v1）耗时 103 ms
+[server] [Supabase] 读取表 app_settings（pe_week_mode）耗时 89 ms
+[server] [Supabase] 读取表 app_settings（pe_workbench_display_settings_v1）耗时 96 ms
+[server] [Supabase] 读取表 app_settings（sportsMeetTitle）耗时 90 ms
+[Supabase] 全部表读取完成，总耗时 1588 ms（成功 15/15，失败/跳过 0）
+✅ 云端已含测试假数据
+[page] [Store] 载入 store.js v11-pe_students 彻底退役 / 启动自动清理本地废弃键 2026-11-07
+[page] [Store] 载入 store.js v11-pe_students 彻底退役 / 启动自动清理本地废弃键 2026-11-07
+[page] [Store] Payload 大小: 0.8 KB （key=pe_fitness_records）
+[server] [Supabase] 读取表 fitness_records（pe_fitness_records）耗时 88 ms
+[POST /api/data] {"key":"pe_fitness_records","value":[{"id":"e2e-purge-1","name":"E2E测试学生甲","studentId":"H0bc4a2u1o35bdo","gender":"男","grade":"七年级","class":"1班","testType":"50米跑","value":8.1,"createdAt":"2026-11-30T04:18:36.770Z","studentName":"E2E测试学生甲"},{"id":"e2e-purge-2","name":"E2E测试学生乙","studentId":"H0jjiw2m0
+[page] Failed to load resource: the server responded with a status of 404 (Not Found)
+[server] [Supabase] 读取表 attendance（pe_attendance）耗时 88 ms
+[server] [Supabase] ✅ 写入成功 key=pe_fitness_records table=fitness_records count=3 | value 609 字符 / 719 字节 | 前 100 字符：[{"id":"e2e-purge-1","name":"E2E测试学生甲","studentId":"H0bc4a2u1o35bdo","gender":"男","grade":"七年级","cla
+[server] [Supabase] 读取表 fitness_records（pe_fitness_records）耗时 90 ms
+[server] [Supabase] 读取表 attendance（pe_attendance）耗时 86 ms
+[server] [Supabase] 读取表 lesson_plans（pe_lesson_plans）耗时 126 ms
+[server] [Supabase] 读取表 lesson_plans（pe_lesson_plans）耗时 348 ms
+[server] [Supabase] 读取表 resources（pe_resources）耗时 89 ms
+[server] [Supabase] 读取表 resources（pe_resources）耗时 110 ms
+[server] [Supabase] 读取表 courses（pe_courses）耗时 115 ms
+[server] [Supabase] 读取表 courses（pe_courses）耗时 88 ms
+[server] [Supabase] 读取表 todos（pe_todos_v1）耗时 96 ms
+[server] [Supabase] 读取表 todos（pe_todos_v1）耗时 140 ms
+[server] [Supabase] 读取表 fitness_logs（pe_fitness_weekly_log_v1）耗时 89 ms
+[server] [Supabase] 读取表 fitness_logs（pe_fitness_weekly_log_v1）耗时 97 ms
+[server] [Supabase] 读取表 course_schedule（pe_schedule_v1）耗时 88 ms
+[server] [Supabase] 读取表 course_schedule（pe_schedule_v1）耗时 115 ms
+[server] [Supabase] 读取表 offline_resources（pe_offline_resources_v1）耗时 122 ms
+[server] [Supabase] 读取表 offline_resources（pe_offline_resources_v1）耗时 125 ms
+[server] [Supabase] 读取表 sports_meet（pe_sports_meet_v1）耗时 113 ms
+[server] [Supabase] 读取表 app_settings（pe_sports_meet_events_v1）耗时 86 ms
+[server] [Supabase] 读取表 sports_meet（pe_sports_meet_v1）耗时 123 ms
+[server] [Supabase] 读取表 app_settings（pe_sports_meet_events_v1）耗时 87 ms
+[server] [Supabase] 读取表 app_settings（pe_meet_template_config_v1）耗时 124 ms
+[server] [Supabase] 读取表 app_settings（pe_meet_template_config_v1）耗时 111 ms
+[server] [Supabase] 读取表 app_settings（pe_week_mode）耗时 89 ms
+[server] [Supabase] 读取表 app_settings（pe_workbench_display_settings_v1）耗时 99 ms
+[server] [Supabase] 读取表 app_settings（pe_week_mode）耗时 128 ms
+[server] [Supabase] 读取表 app_settings（sportsMeetTitle）耗时 86 ms
+[Supabase] 全部表读取完成，总耗时 1498 ms（成功 15/15，失败/跳过 0）
+[page] [Store] ✅ 云端 pe_lesson_plans 有 5 条，本地是空的 → 强制用云端数据覆盖本地并重绘
+[page] [Store] ✅ 云端 pe_fitness_weekly_log_v1 有 1 项，本地是空的 → 强制用云端数据覆盖本地并重绘
+[page] [Store] ✅ 云端 pe_schedule_v1 有 28 项，本地是空的 → 强制用云端数据覆盖本地并重绘
+[page] [Store] ✅ 云端 pe_offline_resources_v1 有 3 条，本地是空的 → 强制用云端数据覆盖本地并重绘
+[page] [Store] ✅ 云端 pe_sports_meet_v1 有 7 项，本地是空的 → 强制用云端数据覆盖本地并重绘
+[page] [Store] ✅ 云端 pe_week_mode 有 odd，本地是空的 → 强制用云端数据覆盖本地并重绘
+[page] [Store] ✅ 云端 pe_workbench_display_settings_v1 有 2 项，本地是空的 → 强制用云端数据覆盖本地并重绘
+[page] [Store] ✅ 云端数据已覆盖本地缓存与 localStorage 镜像，12 个键有变化 → pe_fitness_records：3 条 → 3 条；pe_attendance：空 → 0 条；pe_lesson_plans：空 → 5 条；pe_resources：空 → 0 条；pe_courses：空 → 0 条；pe_todos_v1：空 → 0 条；pe_fitness_weekly_log_v1：空 → 1 项；pe_schedule_v1：空 → 28 项；pe_offline_resources_v1：空 → 3 条；pe_sports_meet_v1：空 → 7 项；pe_week_mode：空 → odd；pe_workbench_display_settings_v1：空 → 2 项
+[page] [Store] Payload 大小: 88.3 KB （key=pe_lesson_plans）
+[page] [Store] Payload 大小: 88.3 KB （key=pe_lesson_plans）
+[POST /api/data] {"key":"pe_lesson_plans","value":[{"id":"L1793090384047","grade":"三年级","sport":"其他","title":"立定跳远","status":"待上课","content":"# 小学体育课教案——立定跳远\n\n**授课年级**：三年级（水平二）　**班级人数**：30人　**课时**：1课时（40分钟）\n\n## 一、教学内容\n\n1. 立定跳远：预摆蹬地、腾空展体、屈膝缓冲落地（新授）\n2. 游戏：“青蛙过河”接力赛（配合主教材的学练赛环节）\n\n## 二、教学目标\n\n1. **运动能力**：85%以上
+[server] [Supabase] 读取表 app_settings（pe_workbench_display_settings_v1）耗时 120 ms
+[server] [Supabase] 读取表 app_settings（sportsMeetTitle）耗时 96 ms
+[Supabase] 全部表读取完成，总耗时 1864 ms（成功 15/15，失败/跳过 0）
+[server] [Supabase] ✅ 写入成功 key=pe_lesson_plans table=lesson_plans count=5 | value 34660 字符 / 90338 字节 | 前 100 字符：[{"id":"L1793090384047","grade":"三年级","sport":"其他","title":"立定跳远","status":"待上课","content":"# 小学体育课教
+[POST /api/data] {"key":"pe_lesson_plans","value":[{"id":"L1793090384047","grade":"三年级","sport":"其他","title":"立定跳远","status":"待上课","content":"# 小学体育课教案——立定跳远\n\n**授课年级**：三年级（水平二）　**班级人数**：30人　**课时**：1课时（40分钟）\n\n## 一、教学内容\n\n1. 立定跳远：预摆蹬地、腾空展体、屈膝缓冲落地（新授）\n2. 游戏：“青蛙过河”接力赛（配合主教材的学练赛环节）\n\n## 二、教学目标\n\n1. **运动能力**：85%以上
+[server] [Supabase] ✅ 写入成功 key=pe_lesson_plans table=lesson_plans count=5 | value 34660 字符 / 90338 字节 | 前 100 字符：[{"id":"L1793090384047","grade":"三年级","sport":"其他","title":"立定跳远","status":"待上课","content":"# 小学体育课教
+[page] [Store] 已补推 pe_lesson_plans 到云端
+✅ 本地假数据已就位 — localStorage 3 条
+[POST /api/data] {"key":"pe_fitness_records","value":null,"clear":true,"clearIntent":true,"snapshotAt":"2026-11-30T04:18:45.379Z"}
+[server] [Supabase] ✅ 写入成功 key=pe_fitness_records table=fitness_records count=0 | value 4 字符 / 4 字节 | 前 100 字符：null
+[page] [Store] 🧹 已清空 体测数据（本地 + 云端）
+[page] [Store] Payload 大小: 88.3 KB （key=pe_lesson_plans）
+[POST /api/data] {"key":"pe_lesson_plans","value":[{"id":"L1793090384047","grade":"三年级","sport":"其他","title":"立定跳远","status":"待上课","content":"# 小学体育课教案——立定跳远\n\n**授课年级**：三年级（水平二）　**班级人数**：30人　**课时**：1课时（40分钟）\n\n## 一、教学内容\n\n1. 立定跳远：预摆蹬地、腾空展体、屈膝缓冲落地（新授）\n2. 游戏：“青蛙过河”接力赛（配合主教材的学练赛环节）\n\n## 二、教学目标\n\n1. **运动能力**：85%以上
+[server] [Supabase] ✅ 写入成功 key=pe_lesson_plans table=lesson_plans count=5 | value 34660 字符 / 90338 字节 | 前 100 字符：[{"id":"L1793090384047","grade":"三年级","sport":"其他","title":"立定跳远","status":"待上课","content":"# 小学体育课教
+✅ 点击清空后页面记录数为 0
+[server] [Supabase] 读取表 fitness_records（pe_fitness_records）耗时 104 ms
+[server] [Supabase] 读取表 attendance（pe_attendance）耗时 103 ms
+[server] [Supabase] 读取表 lesson_plans（pe_lesson_plans）耗时 123 ms
+[server] [Supabase] 读取表 resources（pe_resources）耗时 93 ms
+[server] [Supabase] 读取表 courses（pe_courses）耗时 97 ms
+[server] [Supabase] 读取表 todos（pe_todos_v1）耗时 84 ms
+[server] [Supabase] 读取表 fitness_logs（pe_fitness_weekly_log_v1）耗时 97 ms
+[server] [Supabase] 读取表 course_schedule（pe_schedule_v1）耗时 129 ms
+[server] [Supabase] 读取表 offline_resources（pe_offline_resources_v1）耗时 119 ms
+[server] [Supabase] 读取表 sports_meet（pe_sports_meet_v1）耗时 112 ms
+[server] [Supabase] 读取表 app_settings（pe_sports_meet_events_v1）耗时 92 ms
+[server] [Supabase] 读取表 app_settings（pe_meet_template_config_v1）耗时 95 ms
+[server] [Supabase] 读取表 app_settings（pe_week_mode）耗时 89 ms
+[server] [Supabase] 读取表 app_settings（pe_workbench_display_settings_v1）耗时 105 ms
+[server] [Supabase] 读取表 app_settings（sportsMeetTitle）耗时 91 ms
+[server] [Supabase] 全部表读取完成，总耗时 1534 ms（成功 15/15，失败/跳过 0）
+✅ 清空后云端 fitness_records 行数为 0 — 实际 0 行
+[page] [Store] 载入 store.js v11-pe_students 彻底退役 / 启动自动清理本地废弃键 2026-11-07
+[page] [Store] Payload 大小: 88.3 KB （key=pe_lesson_plans）
+[POST /api/data] {"key":"pe_lesson_plans","value":[{"id":"L1793090384047","grade":"三年级","sport":"其他","title":"立定跳远","status":"待上课","content":"# 小学体育课教案——立定跳远\n\n**授课年级**：三年级（水平二）　**班级人数**：30人　**课时**：1课时（40分钟）\n\n## 一、教学内容\n\n1. 立定跳远：预摆蹬地、腾空展体、屈膝缓冲落地（新授）\n2. 游戏：“青蛙过河”接力赛（配合主教材的学练赛环节）\n\n## 二、教学目标\n\n1. **运动能力**：85%以上
+[server] [Supabase] ✅ 写入成功 key=pe_lesson_plans table=lesson_plans count=5 | value 34660 字符 / 90338 字节 | 前 100 字符：[{"id":"L1793090384047","grade":"三年级","sport":"其他","title":"立定跳远","status":"待上课","content":"# 小学体育课教
+[server] [Supabase] 读取表 fitness_records（pe_fitness_records）耗时 85 ms
+[server] [Supabase] 读取表 attendance（pe_attendance）耗时 92 ms
+[server] [Supabase] 读取表 lesson_plans（pe_lesson_plans）耗时 107 ms
+[server] [Supabase] 读取表 resources（pe_resources）耗时 100 ms
+[server] [Supabase] 读取表 courses（pe_courses）耗时 102 ms
+[server] [Supabase] 读取表 todos（pe_todos_v1）耗时 100 ms
+[server] [Supabase] 读取表 fitness_logs（pe_fitness_weekly_log_v1）耗时 98 ms
+[server] [Supabase] 读取表 course_schedule（pe_schedule_v1）耗时 111 ms
+[server] [Supabase] 读取表 offline_resources（pe_offline_resources_v1）耗时 112 ms
+[server] [Supabase] 读取表 sports_meet（pe_sports_meet_v1）耗时 111 ms
+[server] [Supabase] 读取表 app_settings（pe_sports_meet_events_v1）耗时 99 ms
+[server] [Supabase] 读取表 app_settings（pe_meet_template_config_v1）耗时 112 ms
+[server] [Supabase] 读取表 app_settings（pe_week_mode）耗时 96 ms
+[server] [Supabase] 读取表 app_settings（pe_workbench_display_settings_v1）耗时 105 ms
+[server] [Supabase] 读取表 app_settings（sportsMeetTitle）耗时 94 ms
+[server] [Supabase] 全部表读取完成，总耗时 1525 ms（成功 15/15，失败/跳过 0）
+[page] [Store] ✅ 云端数据已覆盖本地缓存与 localStorage 镜像，1 个键有变化 → pe_fitness_records：空 → 0 条
+[page] [Store] Payload 大小: 88.3 KB （key=pe_lesson_plans）
+[page] [Store] Payload 大小: 88.3 KB （key=pe_lesson_plans）
+[POST /api/data] {"key":"pe_lesson_plans","value":[{"id":"L1793090384047","grade":"三年级","sport":"其他","title":"立定跳远","status":"待上课","content":"# 小学体育课教案——立定跳远\n\n**授课年级**：三年级（水平二）　**班级人数**：30人　**课时**：1课时（40分钟）\n\n## 一、教学内容\n\n1. 立定跳远：预摆蹬地、腾空展体、屈膝缓冲落地（新授）\n2. 游戏：“青蛙过河”接力赛（配合主教材的学练赛环节）\n\n## 二、教学目标\n\n1. **运动能力**：85%以上
+[server] [Supabase] ✅ 写入成功 key=pe_lesson_plans table=lesson_plans count=5 | value 34660 字符 / 90338 字节 | 前 100 字符：[{"id":"L1793090384047","grade":"三年级","sport":"其他","title":"立定跳远","status":"待上课","content":"# 小学体育课教
+[POST /api/data] {"key":"pe_lesson_plans","value":[{"id":"L1793090384047","grade":"三年级","sport":"其他","title":"立定跳远","status":"待上课","content":"# 小学体育课教案——立定跳远\n\n**授课年级**：三年级（水平二）　**班级人数**：30人　**课时**：1课时（40分钟）\n\n## 一、教学内容\n\n1. 立定跳远：预摆蹬地、腾空展体、屈膝缓冲落地（新授）\n2. 游戏：“青蛙过河”接力赛（配合主教材的学练赛环节）\n\n## 二、教学目标\n\n1. **运动能力**：85%以上
+[server] [Supabase] ✅ 写入成功 key=pe_lesson_plans table=lesson_plans count=5 | value 34660 字符 / 90338 字节 | 前 100 字符：[{"id":"L1793090384047","grade":"三年级","sport":"其他","title":"立定跳远","status":"待上课","content":"# 小学体育课教
+[page] [Store] 已补推 pe_lesson_plans 到云端
+✅ 刷新后页面记录数仍为 0 — 显示 0
+✅ 刷新后页面没有测试数据 — 📊
+各项目弱项分布
+未达标 = 得分不到 60 分；拖后腿 = 60~79 分且比本人平均分低 8 分以上 · 当前范围 0 人
+📋
+体测成绩册
+全部年级 · 全部班级 · 0 名学生 · 平均 — 分 · 0 人有弱项
+📭
+
+当前筛
+✅ 刷新后本地缓存为空 — raw=[]
+✅ 刷新后本地时光机备份为空
+✅ 刷新后该键没有待写队列残留 — pending=0
+[server] [Supabase] 读取表 fitness_records（pe_fitness_records）耗时 97 ms
+[server] [Supabase] 读取表 attendance（pe_attendance）耗时 95 ms
+[server] [Supabase] 读取表 lesson_plans（pe_lesson_plans）耗时 111 ms
+[server] [Supabase] 读取表 resources（pe_resources）耗时 88 ms
+[server] [Supabase] 读取表 courses（pe_courses）耗时 103 ms
+[server] [Supabase] 读取表 todos（pe_todos_v1）耗时 89 ms
+[server] [Supabase] 读取表 fitness_logs（pe_fitness_weekly_log_v1）耗时 106 ms
+[server] [Supabase] 读取表 course_schedule（pe_schedule_v1）耗时 89 ms
+[server] [Supabase] 读取表 offline_resources（pe_offline_resources_v1）耗时 123 ms
+[server] [Supabase] 读取表 sports_meet（pe_sports_meet_v1）耗时 112 ms
+[server] [Supabase] 读取表 app_settings（pe_sports_meet_events_v1）耗时 86 ms
+[server] [Supabase] 读取表 app_settings（pe_meet_template_config_v1）耗时 105 ms
+[server] [Supabase] 读取表 app_settings（pe_week_mode）耗时 86 ms
+[server] [Supabase] 读取表 app_settings（pe_workbench_display_settings_v1）耗时 105 ms
+[server] [Supabase] 读取表 app_settings（sportsMeetTitle）耗时 88 ms
+[Supabase] 全部表读取完成，总耗时 1485 ms（成功 15/15，失败/跳过 0）
+✅ 刷新后云端 fitness_records 行数仍为 0 — 实际 0 行
+🎉 E2E 通过：清空后本地、云端、页面三处均为空，且刷新不复活

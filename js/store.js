@@ -145,6 +145,9 @@ const COLD_START_TIMEOUT = REQUEST_TIMEOUT;
 const SLOW_HINT_DELAY = 6000;
 // 迁移导入数据量大，单独放宽到 30 秒
 const IMPORT_TIMEOUT = 30000;
+// 🗑️ 清空大表（几千行循环 DELETE）比普通请求慢得多：单独放宽到 120 秒，
+//    避免前端 20 秒超时把"其实还在删"的请求掐断、误报清空失败
+const CLEAR_TIMEOUT = 120000;
 // 同步失败后的自动重试：首次 + 1 次重试，隔 RETRY_DELAY 再试（应对偶发网络波动/超时）
 const MAX_SYNC_ATTEMPTS = 2;
 const RETRY_DELAY = 1200;
@@ -254,6 +257,13 @@ const PURGE_SIGNAL_KEY = 'pe_meet_purge_epoch_v1';
 // 清空指令的"有效期"：世代号带时间戳，只认 10 秒内刚发生的清空。
 // 否则隔天别的页面导入新数据时，一次残留的世代号前进会被误判成清空指令，把新数据抹掉
 const PURGE_SIGNAL_TTL_MS = 10000;
+/**
+ * 🗑️ 「清空中」标记的落盘前缀。
+ * 原来 _pendingClearKeys 只活在内存里，用户点清空后一刷新标记就没了：
+ * 云端旧数据于是被 _applyCloud 当成"云端有数据、本地空"强制灌回本地，
+ * 页面又长回来。现在清空意图同步落盘，刷新后 start() 会恢复它。
+ */
+const CLEAR_MARKER_PREFIX = 'pe_store_clear_v1::';
 // 整体判定为"未连接"后的定时重连（有上限，不会无限重试）
 // ⚡ 线上（Vercel 冷启动慢）8 秒一发太密：拉长到 30 秒，并主要靠窗口 focus 事件驱动补一次。
 const MAX_RECONNECT = 3;
@@ -314,6 +324,8 @@ const Store = {
   _clearRetryTimers: new Map(),
   // 上一次同步的防污染报告：{ protected, refused, healed }，供 _logOverwrite 打印
   _lastSyncReport: null,
+  // 🛑 本地镜像写入失败记录（多半是 localStorage 容量超限）：key → { at, quota, detail, bytes }
+  _mirrorFailures: new Map(),
   /**
    * 云端"暂停开关"（排障 / 强行恢复用）。
    * true 时：sync() / _applyCloud() / _persist() 全部空转 —— 云端那份 0 条再也碰不到本地，
@@ -370,6 +382,9 @@ const Store = {
        会让 hasCache 误判为 true，还会被 _restoreUnconfirmed() 当成待补推数据 POST 上云。 */
     this._purgeRetiredLocalKeys();
     const hasCache = this._loadLocal();
+    // 🗑️ 恢复落盘的「清空中」标记：必须早于备份恢复与云端同步，
+    //    否则刷新后云端旧数据会绕过清空保护、把体测记录灌回来
+    this._restoreClearMarkers();
     /* 🧹 清理超期的 __local_backup 镜像：纯收尾活，不挡首屏，挪到空闲期做 */
     this.deferIdle(() => this._clearStaleLocalBackups(), 800);
     /* ① 启动第一原则：无条件检查备份。
@@ -1554,7 +1569,10 @@ const Store = {
          这是"用户亲手清空体测数据"必须绝对可靠的最后一道闸门：
          没有它，云端清空慢半拍或失败时，旧数据会一路复活回来 ——
          也就是这次要根治的那个毛病（本地缓存把云端重新污染回去）。 */
-      if (this._isClearPending(key) && !this._isEmptyValue(next)) {
+      // 标记可能是刷新后从 localStorage 恢复的：它既挡云端旧数据复活，
+      // 也允许云端确认的【空数组】覆盖本地残留数据。
+      const clearPending = this._isClearPending(key);
+      if (clearPending && !this._isEmptyValue(next)) {
         protectedKeys.push(key);
         console.warn(`[Store] ⛔ ${key} 处于清空流程中，云端返回的旧数据不会复活到本地（等云端清空确认）`);
         return;
@@ -1599,7 +1617,8 @@ const Store = {
          现在只要云端是空的，本地有数据就一律保住本地，并把本地这份反推回云端修好它。
          唯一例外：用户在界面上【亲手清空】且还没确认（pending.clear === true），那时空值是要生效的。 */
       if (cloudEmpty && localHasData) {
-        const clearIntent = pending?.clear === true;
+        // 明确清空（本会话 pending.clear 或刷新后恢复的落盘标记）是"空数组可以覆盖本地"的唯一例外
+        const clearIntent = pending?.clear === true || clearPending;
         if (!clearIntent) {
           console.warn(`[Store] ⛔ 云端 ${key} 返回空数据，本地有 ${this._sizeOf(current)} → 拒绝覆盖本地，`
             + '并把本地这份反推回云端（云端那份多半是写入失败被洗空了）');
@@ -1611,7 +1630,7 @@ const Store = {
       // 云端这条是空的、本地却有数据 —— 只有「本会话亲手写过」的键才保本地：
       // 这种情况多半是自己的写入还没落库 / 云端读取打了个空，静默清空 = 用户眼里的"数据消失了"。
       // 本会话没写过的键仍以云端为准（别的设备删了就删了），不改变原有同步语义。
-      if (this._isEmptyValue(next) && !this._isEmptyValue(current) && this._localWrites.has(key)) {
+      if (this._isEmptyValue(next) && !this._isEmptyValue(current) && this._localWrites.has(key) && !clearPending) {
         console.warn(`[Store] ⚠️ 云端 ${key} 为空但本地刚写过数据，保留本地不清空（确认要以云端为准请用 forceSyncCloud()）`);
         this._pushBackToCloud(key, current);
         return;
@@ -1636,6 +1655,11 @@ const Store = {
       }
       this._traceEmptyWrite(key, current, next, '_applyCloud()（云端覆盖）');
       this.cache.set(key, next);
+      // 云端已确认是空：把落盘标记升级为"已确认"，只留沉降期挡在飞的旧结果
+      if (cloudEmpty && clearPending) {
+        const marker = this._pendingClearKeys.get(key);
+        if (marker && !marker.confirmedAt) this._setClearMarker(key, { ...marker, confirmedAt: Date.now() });
+      }
       changed.push(key);
     });
     const pinnedKeys = [...this._viewPins.keys()].filter(key => CLOUD_KEYS.includes(key));
@@ -1691,6 +1715,46 @@ const Store = {
     return false;
   },
 
+  /** 🛑 本地镜像写失败（尤其 QuotaExceededError）不能再静默：记录 + 红色横幅告警 */
+  _reportMirrorFailure(key, error) {
+    const message = String(error?.message || error || '');
+    const quota = error?.name === 'QuotaExceededError'
+      || error?.code === 22
+      || /quota|exceeded|容量|超限|storage.*full/i.test(message);
+    let bytes = 0;
+    try { bytes = JSON.stringify(this.cache.get(key) ?? '').length; } catch (ignored) { /* 忽略 */ }
+    this._mirrorFailures.set(key, { at: Date.now(), quota, detail: message, bytes });
+    console.error(`[Store] 🛑 ${key} 本地镜像写入失败${quota ? '（localStorage 容量超限）' : ''}，`
+      + `约 ${(bytes / 1024 / 1024).toFixed(2)} MB；数据仍在内存/云端，但刷新后本地镜像可能是旧数据`, error);
+    if (typeof document === 'undefined') return;
+    try {
+      let banner = document.getElementById('store-quota-warning');
+      if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'store-quota-warning';
+        banner.setAttribute('role', 'alert');
+        banner.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:99999;padding:10px 16px;'
+          + 'background:#b91c1c;color:#fff;font:14px/1.5 system-ui,-apple-system,sans-serif;'
+          + 'box-shadow:0 2px 10px rgba(0,0,0,.25)';
+        (document.body || document.documentElement).appendChild(banner);
+      }
+      banner.textContent = `⚠️ 本地缓存写入失败（${key}${quota ? '：浏览器存储容量已满' : ''}）；`
+        + '当前页面与云端仍有完整数据，但刷新后本地镜像可能是旧数据。请清理浏览器存储或联系管理员。';
+    } catch (domError) { /* 忽略 */ }
+  },
+
+  _clearMirrorFailure(key) {
+    if (!this._mirrorFailures.delete(key)) return;
+    if (this._mirrorFailures.size === 0 && typeof document !== 'undefined') {
+      try { document.getElementById('store-quota-warning')?.remove(); } catch (error) { /* 忽略 */ }
+    }
+  },
+
+  /** 排障：Store.getMirrorFailures() —— 哪些键的本地镜像没写进去 */
+  getMirrorFailures() {
+    return [...this._mirrorFailures].map(([key, info]) => ({ key, ...info }));
+  },
+
   /**
    * 把云端结果回写 localStorage，保证本地始终有镜像
    * 云端没有的键会被清掉（传 changed 时只清这次真正变了的键），不留残存旧数据
@@ -1719,8 +1783,9 @@ const Store = {
         }
         if (value === null || value === undefined) localStorage.removeItem(key);
         else localStorage.setItem(key, JSON.stringify(value));
+        this._clearMirrorFailure(key);
       } catch (error) {
-        console.warn(`[Store] 回写本地镜像失败：${key}`, error);
+        this._reportMirrorFailure(key, error);
       }
     });
   },
@@ -2024,8 +2089,9 @@ const Store = {
     }
     try {
       localStorage.setItem(key, JSON.stringify(merged));
+      this._clearMirrorFailure(key);
     } catch (error) {
-      console.warn(`[Store] 写入本地镜像失败：${key}`, error);
+      this._reportMirrorFailure(key, error);
     }
     /* 🧹 正常保存成功后立刻清掉这个键的旧 __local_backup 镜像：
        主键已经是最新数据，旧镜像留着只会被误当成"可恢复的旧数据"，还会越堆越大。 */
@@ -2967,12 +3033,12 @@ const Store = {
     /* 🗑️ 已退役键云端根本没有对应入口，绝不能发 DELETE 请求 */
     if (this.isRetiredKey(key)) {
       this._purgeRetiredLocalKey(key);
-      this._pendingClearKeys.delete(key);
+      this._clearClearMarker(key);
       return false;
     }
     /* 🏠 仅本机草稿没有云端行可删，绝不能发 DELETE 请求 */
     if (this.isLocalOnly(key)) {
-      this._pendingClearKeys.delete(key);
+      this._clearClearMarker(key);
       return false;
     }
     if (this._cloudPaused) return false;
@@ -2991,7 +3057,7 @@ const Store = {
         clearIntent: true,
         snapshotAt: new Date().toISOString(),
       }),
-    });
+    }, CLEAR_TIMEOUT);
     return true;
   },
 
@@ -3280,14 +3346,53 @@ const Store = {
    * 保护期最长 CLEAR_LOCK_TTL_MS：超过就恢复正常同步（并提示用户重试清空）。
    */
   _isClearPending(key) {
-    const entry = this._pendingClearKeys.get(key);
+    let entry = this._pendingClearKeys.get(key);
+    if (!entry) {
+      // 刷新后的新页面：把落盘的清空意图恢复回来（_loadLocal() 之后调用过 _restoreClearMarkers）
+      try {
+        const raw = localStorage.getItem(`${CLEAR_MARKER_PREFIX}${key}`);
+        if (raw) entry = JSON.parse(raw);
+      } catch (error) { entry = null; }
+      if (entry) this._pendingClearKeys.set(key, entry);
+    }
     if (!entry) return false;
     const limit = entry.confirmedAt ? CLEAR_SETTLE_MS : CLEAR_LOCK_TTL_MS;
-    if (Date.now() - (entry.confirmedAt || entry.at) > limit) {
-      this._pendingClearKeys.delete(key);
+    if (Date.now() - (entry.confirmedAt || entry.at || 0) > limit) {
+      this._clearClearMarker(key);
       return false;
     }
     return true;
+  },
+
+  /** 清空意图落盘：刷新后仍能挡住云端旧数据复活 */
+  _setClearMarker(key, entry) {
+    this._pendingClearKeys.set(key, entry);
+    try { localStorage.setItem(`${CLEAR_MARKER_PREFIX}${key}`, JSON.stringify(entry)); } catch (error) { /* 忽略 */ }
+  },
+
+  _clearClearMarker(key) {
+    this._pendingClearKeys.delete(key);
+    try { localStorage.removeItem(`${CLEAR_MARKER_PREFIX}${key}`); } catch (error) { /* 忽略 */ }
+  },
+
+  /** start() 时恢复未过期的清空标记（必须早于 _restoreFromBackup / sync） */
+  _restoreClearMarkers() {
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const storageKey = localStorage.key(i);
+        if (!storageKey || !storageKey.startsWith(CLEAR_MARKER_PREFIX)) continue;
+        const key = storageKey.slice(CLEAR_MARKER_PREFIX.length);
+        let entry = null;
+        try { entry = JSON.parse(localStorage.getItem(storageKey)); } catch (error) { /* 忽略 */ }
+        const limit = entry?.confirmedAt ? CLEAR_SETTLE_MS : CLEAR_LOCK_TTL_MS;
+        const age = entry ? Date.now() - (entry.confirmedAt || entry.at || 0) : Infinity;
+        if (!STORE_KEYS.includes(key) || !Number.isFinite(age) || age > limit) {
+          localStorage.removeItem(storageKey);
+          continue;
+        }
+        this._pendingClearKeys.set(key, entry);
+      }
+    } catch (error) { /* 忽略 */ }
   },
 
   /**
@@ -3304,7 +3409,7 @@ const Store = {
       try {
         const sent = await this._persistClear(key);
         if (sent !== false) {
-          this._pendingClearKeys.set(key, { at: Date.now(), confirmedAt: Date.now() });
+          this._setClearMarker(key, { at: Date.now(), confirmedAt: Date.now() });
           console.log(`[Store] ✅ ${label} 的云端清空已在后台补成功`);
           if (typeof window.showToast === 'function') window.showToast(`${label}的云端数据已补清`, 'success');
           this._dispatchSync([key], { reason: 'clearKeyRetry', cleared: true, cloudCleared: true });
@@ -3391,7 +3496,9 @@ const Store = {
     this._purgeEpoch += 1;
     this._purgeEpochSeen = this._purgeEpoch;
     // ② 标记「清空中」：云端回来的旧数据不复活，也不反推回云端
-    this._pendingClearKeys.set(key, { at: Date.now() });
+    //    ⚠️ 同时落盘：刷新后新页面必须继续挡住云端旧数据，否则体测记录会"清空又长回来"
+    const clearAt = Date.now();
+    this._setClearMarker(key, { at: clearAt });
     // ③ 跨文档清空指令：兄弟 iframe / 其它标签页跟着清空
     this._writePurgeSignal([key]);
 
@@ -3399,6 +3506,7 @@ const Store = {
     this.cache.delete(key);
     this._localWrites.delete(key);
     this._failedWrites.delete(key);
+    this._deferredWrites.delete(key);                // 延期区里的旧数据也不能再被补推回云端
     this._clearUnconfirmed(key);                     // 解除防覆盖锁（内存队列 + 盘上的锁）
     const timer = this._criticalTimers.get(key);
     if (timer) { clearTimeout(timer); this._criticalTimers.delete(key); }
@@ -3435,7 +3543,7 @@ const Store = {
 
     if (cloudCleared) {
       // 云端已确认清空 → 只留一小段沉降期，挡住"清空前发出、清空后才回来"的旧结果
-      this._pendingClearKeys.set(key, { at: Date.now(), confirmedAt: Date.now() });
+      this._setClearMarker(key, { at: clearAt, confirmedAt: Date.now() });
       console.log(`[Store] 🧹 已清空 ${label}（本地 + 云端）`);
     } else if (cloudSkipped) {
       // 没有云端可清：保护标记留着（本地不会被旧数据顶回来），但不做无谓的后台重试
@@ -3452,6 +3560,31 @@ const Store = {
       ok: cloudCleared, mode: this.mode, key, label, cloudCleared, cloudSkipped,
       error: error || undefined,
     };
+  },
+
+  /**
+   * 🧨 控制台终极清空：反复发清空请求，直到服务端 COUNT 真正为 0。
+   * 只在普通清空后云端仍有残留（线上旧代码 / 平台截断）时使用。
+   */
+  async hardDeleteFitnessCloud(options = {}) {
+    const key = 'pe_fitness_records';
+    if (!this._canWriteCloud()) throw new Error('请先登录管理员再执行终极清空');
+    const maxRounds = Math.max(1, Number(options.maxRounds) || 12);
+    const countUrl = `/api/data?op=count&key=${encodeURIComponent(key)}`;
+    for (let round = 1; round <= maxRounds; round += 1) {
+      const info = await this._fetchJSON(countUrl, { headers: { Accept: 'application/json' } });
+      const remaining = Number(info?.count || 0);
+      if (!remaining) {
+        console.log(`[Store] 🧨 终极清空确认：云端 ${key} COUNT=0`);
+        return { ok: true, rounds: round - 1, remaining: 0 };
+      }
+      console.warn(`[Store] 🧨 终极清空第 ${round} 轮：云端仍有 ${remaining} 行，继续清`);
+      await this._persistClear(key);
+      await this._delay(500);
+    }
+    const info = await this._fetchJSON(countUrl, { headers: { Accept: 'application/json' } });
+    const remaining = Number(info?.count || 0);
+    return { ok: remaining === 0, rounds: maxRounds, remaining };
   },
 
   /** 待写队列现状（排障用） */
@@ -4374,6 +4507,9 @@ if (typeof window !== 'undefined') {
   /* 🧹 单键彻底清空（控制台）：await clearStoreKey('pe_fitness_records')
      —— 内存 + localStorage + 云端 + 备份 + 保护锁一次清干净，绝不反推自愈 */
   window.clearStoreKey = (key, options) => Store.clearKey(key, options || {});
+  /* 🧨 终极清空：普通清空后云端仍有残留时，控制台执行 await hardDeleteFitnessCloud()
+     它会循环发送 clear 请求，直到 /api/data?op=count 返回 0。 */
+  window.hardDeleteFitnessCloud = options => Store.hardDeleteFitnessCloud(options || {});
   /* 📥 手机端不同步时的救命一行（只读，绝不向云端发任何修改）：
        await pullCloudOnly()                  拉全部键
        await pullCloudOnly(['pe_lesson_plans']) 只拉某个键 */
