@@ -1,12 +1,12 @@
 /**
- * 侧边栏折叠（☰）回归测试
+ * 侧边栏导航回归测试
  * node tests/layout-sidebar-smoke.mjs 直接跑
  *
  * 覆盖：
- *   ① 折叠状态能读出来（localStorage / Store 本地镜像）
- *   ② 点 ☰ → body 上加/去 sidebar-collapsed，并写回本地
- *   ③ 刷新页面（重新 init）→ 折叠状态自动恢复
- *   ④ 折叠态鼠标悬停图标 → 弹出黑色提示框，写着图标名称
+ *   ① 旧的 pe_sidebar_collapsed 被忽略并清理，刷新永远全展开
+ *   ② ☰ 只在本次会话内折叠 / 展开，不再写回 localStorage
+ *   ③ 分组标题渲染为纯文本，子菜单常驻展开，没有箭头/按钮
+ *   ④ 折叠态鼠标悬停图标 → 弹出黑色提示框
  *   ⑤ 展开态不弹提示框
  */
 import fs from 'node:fs';
@@ -93,8 +93,8 @@ function createEnv(initialStore = {}) {
   const sidebar = makeElement('aside');
   const navItem = makeElement('a');
   navItem.setAttribute('data-tip', '体测数据');
-  const groupToggle = makeElement('button');
-  groupToggle.setAttribute('data-tip', '教学管理');
+  const groupTitle = makeElement('div');
+  groupTitle.setAttribute('data-tip', '教学管理');
 
   const root = makeElement('div');
   root.querySelector = selector => {
@@ -106,7 +106,7 @@ function createEnv(initialStore = {}) {
     return null;
   };
   root.querySelectorAll = selector => {
-    if (selector === '.nav-item, .nav-group-toggle') return [navItem, groupToggle];
+    if (selector === '.nav-item, .nav-group-title') return [navItem, groupTitle];
     return [];
   };
 
@@ -164,7 +164,7 @@ function createEnv(initialStore = {}) {
     bodyChildren,
     toggle,
     navItem,
-    groupToggle,
+    groupTitle,
     storeData,
     writes,
     documentStub,
@@ -173,43 +173,42 @@ function createEnv(initialStore = {}) {
 
 /* ------------------------------ 用例 ------------------------------ */
 
-console.log('\n🧪 侧边栏折叠（☰）回归测试\n');
+console.log('\n🧪 侧边栏导航（分类标题常驻展开）回归测试\n');
 
-await test('① 折叠状态存在本地存储里（isCollapsed: true）', () => {
+await test('① 旧折叠状态被忽略并清理，刷新永远全展开', () => {
   const env = createEnv({ pe_sidebar_collapsed: true });
-  equal(env.Layout.isSidebarCollapsed(), true, '应该读出折叠状态');
-  const expanded = createEnv({ pe_sidebar_collapsed: false });
-  equal(expanded.Layout.isSidebarCollapsed(), false, '没折叠时应为 false');
-  const missing = createEnv({});
-  equal(missing.Layout.isSidebarCollapsed(), false, '没有任何记录时默认展开');
+  equal(env.Layout.isSidebarCollapsed(), false, '不再读取旧折叠状态');
+  env.Layout.init('fitness', '体测数据', '教学管理');
+  equal(env.body.classList.contains('sidebar-collapsed'), false, '即使旧值是 true，刷新也应全展开');
+  equal(env.storeData.pe_sidebar_collapsed, undefined, '旧键应被清掉');
 });
 
-await test('② 点 ☰ → body 加上 sidebar-collapsed，并写回本地', () => {
+await test('② ☰ 只在本次会话折叠 / 展开，不再写回 localStorage', () => {
   const env = createEnv({});
   env.Layout.init('fitness', '体测数据', '教学管理');
   equal(env.body.classList.contains('sidebar-collapsed'), false, '初始是展开的');
 
   env.Layout.toggleSidebar();
-  equal(env.body.classList.contains('sidebar-collapsed'), true, '点一下应该折叠');
-  equal(env.storeData.pe_sidebar_collapsed, true, '折叠状态要写进本地存储');
-  equal(env.toggle.getAttribute('aria-expanded'), 'false', '按钮的 aria-expanded 要跟着变');
-  equal(env.toggle.title, '展开侧边栏', '按钮提示要改成"展开侧边栏"');
+  equal(env.body.classList.contains('sidebar-collapsed'), true, '点一下本次会话内折叠');
+  equal(env.storeData.pe_sidebar_collapsed, undefined, '绝不写回本地存储');
+  equal(env.toggle.getAttribute('aria-expanded'), 'false', '按钮的 aria-expanded 跟着变');
 
   env.Layout.toggleSidebar();
-  equal(env.body.classList.contains('sidebar-collapsed'), false, '再点一下应该展开');
-  equal(env.storeData.pe_sidebar_collapsed, false, '展开状态也要写回本地');
+  equal(env.body.classList.contains('sidebar-collapsed'), false, '再点一下展开');
+  equal(env.storeData.pe_sidebar_collapsed, undefined, '展开也不写回本地');
 });
 
-await test('③ 刷新页面（重新 init）→ 折叠状态自动恢复', () => {
+await test('③ 刷新页面（重新 init）→ 不恢复旧折叠状态', () => {
   const env = createEnv({ pe_sidebar_collapsed: true });
   env.Layout.init('fitness', '体测数据', '教学管理');
-  equal(env.body.classList.contains('sidebar-collapsed'), true, '刷新后应保持折叠');
-  equal(env.toggle.getAttribute('aria-expanded'), 'false', '按钮状态也要跟着恢复');
+  equal(env.body.classList.contains('sidebar-collapsed'), false, '刷新后总是全展开');
+  equal(env.toggle.getAttribute('aria-expanded'), 'true', '按钮状态也是展开');
 });
 
 await test('④ 折叠态悬停图标 → 弹出黑色提示框（写着图标名称）', () => {
-  const env = createEnv({ pe_sidebar_collapsed: true });
+  const env = createEnv({});
   env.Layout.init('fitness', '体测数据', '教学管理');
+  env.Layout.toggleSidebar();
 
   env.navItem.dispatch('mouseenter');
   const tip = env.bodyChildren.find(child => child.className === 'sidebar-tip');
@@ -237,7 +236,14 @@ await test('⑥ 导航项都带 data-tip（折叠后才知道图标是什么）'
   const tipCount = (sidebarHtml.match(/data-tip="/g) || []).length;
   assert(tipCount >= 6, `每个导航项都该有 data-tip（实际 ${tipCount} 个）`);
   assert(sidebarHtml.includes('data-tip="体测数据"'), '体测数据要有 data-tip');
-  assert(sidebarHtml.includes('data-tip="教学管理"'), '教学管理分组要有 data-tip');
+  assert(sidebarHtml.includes('data-tip="教学管理"'), '教学管理标题要有 data-tip');
+  assert(sidebarHtml.includes('class="nav-group-title"'), '一级菜单渲染为纯文本标题');
+  assert(!sidebarHtml.includes('nav-group-toggle'), '不能再有折叠按钮');
+  assert(!sidebarHtml.includes('nav-group-chevron'), '不能再有上下箭头');
+  assert(!sidebarHtml.includes('class="nav-submenu" id="navGroup-teaching" hidden'), '二级菜单必须常驻展开');
+  assert(sidebarHtml.includes('href="/local-workspace/index.html"'), '离线全能工作台入口指向子目录');
+  assert(sidebarHtml.includes('target="_blank"'), '离线全能工作台在新标签页打开');
+  assert(sidebarHtml.includes('rel="noopener noreferrer"'), '新标签页要隔离 opener');
 });
 
 const failed = results.filter(item => !item.ok);

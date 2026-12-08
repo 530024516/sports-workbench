@@ -206,58 +206,41 @@ input, textarea, select {
   margin-bottom: 8px;
 }
 
+/* 一级菜单 = 纯文本分类标题：不可点击、无箭头、无 hover 反馈 */
 .nav-group {
-  margin-bottom: 8px;
+  margin-top: 14px;
+  margin-bottom: 4px;
 }
 
-.nav-group-toggle {
+.nav-group-title {
   display: flex;
   width: 100%;
   align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  background: transparent;
+  gap: 10px;
+  padding: 4px 12px;
   color: var(--text-on-dark-secondary);
-  font-size: 14px;
+  font-size: 12px;
   font-weight: 600;
-  text-align: left;
-  transition: all 0.2s ease;
+  letter-spacing: 0.5px;
+  cursor: default;
+  user-select: none;
+  opacity: 0.82;
 }
 
-.nav-group-toggle:hover,
-.nav-group.has-active-page > .nav-group-toggle {
-  background: rgba(255,255,255,0.08);
-  color: var(--text-on-dark);
-}
-
-.nav-group-toggle .nav-icon {
+.nav-group-title .nav-icon {
   width: 20px;
   flex-shrink: 0;
-  font-size: 16px;
+  font-size: 14px;
   text-align: center;
 }
 
-.nav-group-toggle .nav-text {
+.nav-group-title .nav-text {
   flex: 1;
 }
 
-.nav-group-chevron {
-  color: var(--text-on-dark-secondary);
-  font-size: 11px;
-  transition: transform 0.2s ease;
-}
-
-.nav-group-toggle[aria-expanded="true"] .nav-group-chevron {
-  transform: rotate(180deg);
-}
-
+/* 二级菜单常驻展开 */
 .nav-submenu {
-  padding: 3px 0 2px 8px;
-}
-
-.nav-submenu[hidden] {
-  display: none;
+  padding: 2px 0 4px 8px;
 }
 
 .nav-subitem {
@@ -280,7 +263,6 @@ input, textarea, select {
   font-weight: 600;
 }
 
-.nav-group-toggle:focus-visible,
 .nav-item:focus-visible {
   outline: 2px solid rgba(255,255,255,0.85);
   outline-offset: 2px;
@@ -359,10 +341,9 @@ body.sidebar-collapsed .page-content {
   max-width: var(--max-width-collapsed);
 }
 
-/* 文字、箭头全部藏起来，只剩图标 */
+/* 文字全部藏起来，只剩图标（分类标题不再有箭头） */
 body.sidebar-collapsed .sidebar .brand-text,
 body.sidebar-collapsed .sidebar .nav-text,
-body.sidebar-collapsed .sidebar .nav-group-chevron,
 body.sidebar-collapsed .sidebar .user-info {
   display: none;
 }
@@ -374,7 +355,7 @@ body.sidebar-collapsed .sidebar .sidebar-brand {
 }
 
 body.sidebar-collapsed .sidebar .nav-item,
-body.sidebar-collapsed .sidebar .nav-group-toggle,
+body.sidebar-collapsed .sidebar .nav-group-title,
 body.sidebar-collapsed .sidebar .nav-subitem {
   justify-content: center;
   gap: 0;
@@ -383,7 +364,7 @@ body.sidebar-collapsed .sidebar .nav-subitem {
 }
 
 body.sidebar-collapsed .sidebar .nav-item .nav-icon,
-body.sidebar-collapsed .sidebar .nav-group-toggle .nav-icon {
+body.sidebar-collapsed .sidebar .nav-group-title .nav-icon {
   width: auto;
 }
 
@@ -977,8 +958,7 @@ table.data-table tbody tr:last-child td {
   body.sidebar-collapsed .page-content { max-width: var(--max-width); }
 
   body.sidebar-collapsed .sidebar .brand-text,
-  body.sidebar-collapsed .sidebar .nav-text,
-  body.sidebar-collapsed .sidebar .nav-group-chevron {
+  body.sidebar-collapsed .sidebar .nav-text {
     display: inline;
   }
 
@@ -990,7 +970,7 @@ table.data-table tbody tr:last-child td {
   }
 
   body.sidebar-collapsed .sidebar .nav-item,
-  body.sidebar-collapsed .sidebar .nav-group-toggle,
+  body.sidebar-collapsed .sidebar .nav-group-title,
   body.sidebar-collapsed .sidebar .nav-subitem {
     justify-content: flex-start;
     gap: 12px;
@@ -1013,7 +993,7 @@ table.data-table tbody tr:last-child td {
   .sidebar-collapse-toggle { display: none; }
 
   /* 抽屉里的文字要露出来（不再是 64px 图标栏） */
-  .nav-group-toggle { justify-content: flex-start; padding-right: 12px; padding-left: 12px; }
+  .nav-group-title { justify-content: flex-start; padding-right: 12px; padding-left: 12px; }
   .nav-submenu { padding-right: 0; padding-left: 0; }
   .nav-subitem { justify-content: flex-start; padding-right: 12px; padding-left: 12px; }
 }

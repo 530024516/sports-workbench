@@ -1,0 +1,40 @@
+{
+  "app": "体育教师本地全能工作台",
+  "version": "1.0.0",
+  "createdAt": "2026-11-30T10:47:55.043Z",
+  "updatedAt": "2026-12-01T01:46:43.352Z",
+  "storage": {
+    "mode": "File System Access API",
+    "note": "数据文件直接写入用户选择的本地文件夹；文件夹句柄保存在 IndexedDB，刷新后自动重连。",
+    "files": [
+      "config.json",
+      "training_plans.json",
+      "fitness_data.json",
+      "sports_meet.json",
+      "jump_rope_data.json"
+    ]
+  },
+  "projects": [
+    {
+      "id": "field",
+      "name": "田径运动会管理",
+      "status": "framework"
+    },
+    {
+      "id": "fitness",
+      "name": "体测数据分析",
+      "status": "ready"
+    },
+    {
+      "id": "team",
+      "name": "校队训练计划",
+      "status": "ready"
+    }
+  ],
+  "devRules": [
+    "保存前安全校验：空数据或内容明显变少必须弹窗警告，禁止静默覆盖已有文件。",
+    "大体量数据（如 5000 条体测记录）必须分页或虚拟列表渲染，读取不得截断为前 1000 条。",
+    "打印使用专用 @media print：隐藏按钮与导航，表格强制 A4 宽度，列多时缩小字号或横向纸张。",
+    "AI 生成内容必须锁定单一具体技术点，不得混入同项目其他技术（如垫球课时不出现发球/传球）。"
+  ]
+}

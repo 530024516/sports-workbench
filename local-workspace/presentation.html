@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="apple-touch-icon" href="/favicon.png">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AI赋能·减负增效｜我的专属智能工作台</title>
+<style>
+:root{
+  --bg:#050711;
+  --bg2:#0a1024;
+  --ink:#f8fafc;
+  --muted:#94a3b8;
+  --line:rgba(148,163,184,.20);
+  --glass:rgba(255,255,255,.06);
+  --glass-2:rgba(255,255,255,.10);
+  --blue:#4f8cff;
+  --cyan:#22d3ee;
+  --violet:#a78bfa;
+  --green:#34d399;
+  --orange:#fb923c;
+  --red:#fb7185;
+  --radius:24px;
+  --shadow:0 30px 90px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  color:var(--ink);background:var(--bg);
+  -webkit-font-smoothing:antialiased;
+}
+button{font-family:inherit}
+#particles{position:fixed;inset:0;width:100%;height:100%;z-index:0;pointer-events:none;opacity:.75}
+.bg-glow{position:fixed;inset:-20%;z-index:0;pointer-events:none;background:
+  radial-gradient(circle at 12% 18%,rgba(79,140,255,.18),transparent 34%),
+  radial-gradient(circle at 86% 22%,rgba(167,139,250,.14),transparent 30%),
+  radial-gradient(circle at 50% 92%,rgba(34,211,238,.10),transparent 35%);filter:blur(10px)}
+.grid-bg{position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.10;
+  background-image:linear-gradient(rgba(148,163,184,.16) 1px,transparent 1px),linear-gradient(90deg,rgba(148,163,184,.16) 1px,transparent 1px);
+  background-size:64px 64px;mask-image:linear-gradient(to bottom,transparent,#000 15%,#000 80%,transparent)}
+.deck{position:relative;z-index:1;width:100%;height:100%;overflow:hidden}
+.slide{
+  position:absolute;inset:0;display:grid;place-items:center;
+  padding:clamp(36px,6vw,96px) clamp(28px,7vw,120px);
+  opacity:0;transform:translateX(72px) scale(.985);pointer-events:none;
+  transition:opacity .72s cubic-bezier(.22,.8,.2,1),transform .72s cubic-bezier(.22,.8,.2,1);
+  will-change:opacity,transform;
+}
+.slide.before{transform:translateX(-72px) scale(.985)}
+.slide.active{opacity:1;transform:none;pointer-events:auto}
+.slide-inner{width:min(1180px,100%);max-height:100%;overflow:visible}
+.eyebrow{display:inline-flex;align-items:center;gap:10px;color:var(--cyan);font-size:13px;letter-spacing:.22em;text-transform:uppercase;font-weight:700;margin-bottom:20px}
+.eyebrow .bar{width:28px;height:2px;background:linear-gradient(90deg,var(--blue),var(--cyan));border-radius:2px}
+h1{font-size:clamp(46px,8vw,116px);line-height:.98;letter-spacing:-.055em;margin:0;font-weight:800}
+h2{font-size:clamp(34px,5.2vw,68px);line-height:1.08;letter-spacing:-.035em;margin:0 0 18px;font-weight:780}
+h3{font-size:clamp(18px,2vw,25px);line-height:1.3;margin:0 0 10px;font-weight:720}
+p{margin:0;line-height:1.75}
+.lead{font-size:clamp(17px,2.1vw,26px);color:#cbd5e1;max-width:860px}
+.muted{color:var(--muted)}
+.gradient-text{background:linear-gradient(100deg,#fff 10%,#9fc5ff 45%,#67e8f9 75%,#c4b5fd 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hairline{height:1px;background:linear-gradient(90deg,transparent,var(--line),transparent);margin:28px 0}
+.glass{background:linear-gradient(145deg,rgba(255,255,255,.085),rgba(255,255,255,.035));border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);backdrop-filter:blur(18px)}
+.grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+.card{padding:26px 28px;position:relative;overflow:hidden}
+.card:after{content:"";position:absolute;width:180px;height:180px;right:-80px;top:-90px;border-radius:50%;background:radial-gradient(circle,rgba(79,140,255,.18),transparent 70%)}
+.card .num{font-size:12px;letter-spacing:.18em;color:var(--blue);font-weight:800;margin-bottom:14px}
+.card .tag{display:inline-block;padding:5px 10px;border-radius:999px;background:rgba(79,140,255,.14);color:#bfdbfe;font-size:12px;font-weight:700;margin-bottom:12px}
+.card p{color:#cbd5e1;font-size:15px}
+.big-number{font-size:clamp(46px,7vw,86px);font-weight:800;letter-spacing:-.05em;line-height:1;background:linear-gradient(180deg,#fff,#93c5fd);-webkit-background-clip:text;background-clip:text;color:transparent}
+.mini-label{font-size:12px;color:var(--muted);letter-spacing:.14em;text-transform:uppercase;font-weight:700}
+.split{display:grid;grid-template-columns:1.05fr .95fr;gap:clamp(28px,5vw,76px);align-items:center}
+.quote{font-size:clamp(26px,4vw,54px);font-weight:760;line-height:1.25;letter-spacing:-.03em}
+.quote .accent{color:var(--cyan)}
+.kicker{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--muted);letter-spacing:.12em;font-weight:700}
+.kicker .dot{width:8px;height:8px;border-radius:50%;background:var(--cyan);box-shadow:0 0 18px var(--cyan)}
+.flow{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.flow .node{padding:16px 20px;border-radius:16px;background:var(--glass);border:1px solid var(--line);font-weight:700}
+.flow .arrow{color:var(--cyan);font-size:24px}
+.pill-row{display:flex;gap:10px;flex-wrap:wrap}
+.pill{padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:#dbeafe;font-size:13px;font-weight:650}
+.result-strip{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:22px}
+.result-strip div{padding:18px;border:1px solid var(--line);border-radius:16px;background:rgba(255,255,255,.04)}
+.result-strip b{display:block;font-size:28px;margin-bottom:4px}
+.result-strip span{font-size:12px;color:var(--muted)}
+.tech-note{margin-top:24px;padding:18px 22px;border-left:3px solid var(--cyan);background:rgba(34,211,238,.07);border-radius:0 14px 14px 0;color:#d7f8ff;font-size:15px}
+.dash{display:grid;grid-template-columns:1.1fr .9fr;gap:18px}
+.dash-card{padding:22px}
+.dash-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
+.dash-top b{font-size:14px}
+.dash-top span{font-size:11px;color:var(--muted)}
+.bars{display:flex;align-items:flex-end;gap:14px;height:170px;padding-top:12px}
+.bar-wrap{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:8px}
+.bar{width:100%;border-radius:10px 10px 4px 4px;background:linear-gradient(180deg,var(--blue),rgba(79,140,255,.18));min-height:20px}
+.bar.warm{background:linear-gradient(180deg,var(--orange),rgba(251,146,60,.18))}
+.bar.cool{background:linear-gradient(180deg,var(--cyan),rgba(34,211,238,.18))}
+.bar-wrap small{font-size:11px;color:var(--muted)}
+.rings{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
+.ring{text-align:center}
+.ring svg{width:128px;height:128px;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:10}
+.ring .track{stroke:rgba(255,255,255,.08)}
+.ring .value{stroke:var(--cyan);stroke-linecap:round}
+.ring .value.orange{stroke:var(--orange)}
+.ring b{display:block;font-size:22px;margin-top:-70px;margin-bottom:38px}
+.ring span{font-size:12px;color:var(--muted)}
+.problem-line{display:flex;align-items:center;gap:14px;padding:14px 0;border-bottom:1px solid var(--line);color:#cbd5e1}
+.problem-line .x{color:var(--red);font-weight:800}
+.folder-visual{position:relative;height:260px;border-radius:22px;border:1px solid var(--line);background:linear-gradient(145deg,rgba(52,211,153,.12),rgba(255,255,255,.03));display:grid;place-items:center;overflow:hidden}
+.folder-icon{width:150px;height:108px;border-radius:14px;background:linear-gradient(160deg,#34d399,#059669);position:relative;box-shadow:0 20px 60px rgba(52,211,153,.25)}
+.folder-icon:before{content:"";position:absolute;left:0;top:-20px;width:70px;height:28px;border-radius:10px 10px 0 0;background:#34d399}
+.folder-icon:after{content:"LOCAL";position:absolute;inset:auto 0 18px;text-align:center;font-size:13px;font-weight:900;letter-spacing:.2em;color:#052e22}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:20px}
+.metric{padding:20px;border-radius:18px;border:1px solid var(--line);background:rgba(255,255,255,.04)}
+.metric b{display:block;font-size:34px;margin-bottom:6px}
+.metric span{font-size:12px;color:var(--muted)}
+.pipeline{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:20px}
+.pipe{padding:20px;border-radius:18px;border:1px solid var(--line);background:rgba(255,255,255,.04)}
+.pipe b{display:block;font-size:18px;margin-bottom:6px}
+.pipe span{font-size:13px;color:var(--muted)}
+.pipe.track{border-top:3px solid var(--blue)}
+.pipe.field{border-top:3px solid var(--orange)}
+.pipe.rest{border-top:3px solid var(--violet)}
+.shot-placeholder{height:clamp(240px,35vh,390px);border:2px dashed rgba(148,163,184,.35);border-radius:22px;display:grid;place-items:center;text-align:center;color:var(--muted);background:
+  linear-gradient(45deg,rgba(255,255,255,.025) 25%,transparent 25%,transparent 75%,rgba(255,255,255,.025) 75%),
+  linear-gradient(45deg,rgba(255,255,255,.025) 25%,transparent 25%,transparent 75%,rgba(255,255,255,.025) 75%);
+  background-position:0 0,18px 18px;background-size:36px 36px}
+.shot-placeholder svg{opacity:.6;margin-bottom:12px}
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:28px}
+.compare .box{padding:26px;border-radius:20px;border:1px solid var(--line);background:rgba(255,255,255,.04)}
+.compare .before{opacity:.72}
+.compare .after{border-color:rgba(52,211,153,.35);background:rgba(52,211,153,.07)}
+.compare h3{font-size:15px;letter-spacing:.12em;color:var(--muted)}
+.compare .after h3{color:var(--green)}
+.compare ul{padding-left:20px;margin:0;color:#dbeafe;line-height:1.9}
+.autopilot{margin-top:26px;font-size:clamp(22px,3.2vw,42px);font-weight:760;letter-spacing:-.025em}
+.closing{text-align:center;max-width:900px;margin:auto}
+.closing .quote{font-size:clamp(30px,5vw,64px)}
+.qr-wrap{display:flex;align-items:center;justify-content:center;gap:36px;margin-top:34px;flex-wrap:wrap}
+.qr-placeholder{width:210px;height:210px;border-radius:22px;background:#fff;padding:14px;box-shadow:0 24px 70px rgba(0,0,0,.4)}
+.qr-placeholder svg{width:100%;height:100%}
+.qr-copy{text-align:left;max-width:360px}
+.qr-copy b{display:block;font-size:18px;margin-bottom:8px}
+.qr-copy span{color:var(--muted);font-size:14px;line-height:1.7}
+.hud{position:fixed;z-index:20;left:0;right:0;top:0;padding:22px clamp(22px,4vw,54px);display:flex;align-items:center;justify-content:space-between;pointer-events:none}
+.hud-left{display:flex;align-items:center;gap:12px;font-size:12px;letter-spacing:.16em;color:var(--muted);font-weight:700}
+.hud-left .spark{width:8px;height:8px;border-radius:50%;background:var(--cyan);box-shadow:0 0 18px var(--cyan)}
+.hud-right{display:flex;align-items:center;gap:10px;pointer-events:auto}
+.icon-btn{width:42px;height:42px;border-radius:12px;border:1px solid var(--line);background:rgba(10,16,36,.6);color:#dbeafe;display:grid;place-items:center;cursor:pointer;backdrop-filter:blur(12px)}
+.icon-btn:hover{border-color:rgba(79,140,255,.55);background:rgba(79,140,255,.14)}
+.progress{position:fixed;z-index:21;left:0;top:0;height:3px;width:0;background:linear-gradient(90deg,var(--blue),var(--cyan),var(--violet));box-shadow:0 0 18px rgba(79,140,255,.7);transition:width .5s ease}
+.dots{position:fixed;z-index:20;right:clamp(16px,3vw,38px);top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:9px;pointer-events:auto}
+.dot-btn{width:8px;height:8px;border-radius:999px;border:0;background:rgba(148,163,184,.32);cursor:pointer;padding:0;transition:.25s}
+.dot-btn:hover{background:rgba(255,255,255,.65)}
+.dot-btn.active{height:24px;background:var(--cyan);box-shadow:0 0 16px rgba(34,211,238,.6)}
+.footer-hint{position:fixed;z-index:20;left:clamp(22px,4vw,54px);bottom:22px;display:flex;align-items:center;gap:12px;font-size:12px;color:var(--muted);pointer-events:none}
+.key{border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;padding:2px 7px;background:rgba(255,255,255,.05);color:#cbd5e1}
+.counter{position:fixed;z-index:20;right:clamp(22px,4vw,54px);bottom:22px;font-size:12px;letter-spacing:.16em;color:var(--muted)}
+.counter b{color:#fff;font-size:14px}
+@media(max-width:900px){
+  .slide{padding:86px 24px 72px;place-items:start center;align-content:center}
+  .slide-inner{max-height:calc(100vh - 150px);overflow-y:auto;padding-right:4px}
+  .grid-2,.grid-3,.split,.dash,.compare{grid-template-columns:1fr}
+  .pipeline,.metrics,.result-strip{grid-template-columns:1fr 1fr}
+  .dots{display:none}
+  .footer-hint{left:20px}
+  .qr-wrap{justify-content:center;text-align:center}
+  .qr-copy{text-align:center}
+}
+@media(max-width:600px){
+  .pipeline,.metrics,.result-strip{grid-template-columns:1fr}
+  .hud-left{font-size:10px}
+  .rings{grid-template-columns:1fr 1fr}
+  .ring svg{width:104px;height:104px}
+  .ring b{font-size:18px;margin-top:-56px;margin-bottom:30px}
+}
+@media(prefers-reduced-motion:reduce){
+  .slide{transition-duration:.01ms}
+  #particles{opacity:.25}
+}
+</style>
+</head>
+<body>
+<canvas id="particles" aria-hidden="true"></canvas>
+<div class="bg-glow" aria-hidden="true"></div>
+<div class="grid-bg" aria-hidden="true"></div>
+<div class="progress" id="progress"></div>
+
+<div class="hud">
+  <div class="hud-left"><span class="spark"></span><span>AI IN PHYSICAL EDUCATION</span></div>
+  <div class="hud-right">
+    <button class="icon-btn" id="fullscreenBtn" type="button" aria-label="全屏播放" title="全屏播放（F）">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
+    </button>
+  </div>
+</div>
+<div class="dots" id="dots" aria-label="幻灯片导航"></div>
+<div class="footer-hint"><span class="key">←</span><span class="key">→</span><span>切换页面</span><span class="key">F</span><span>全屏</span></div>
+<div class="counter"><b id="currentNo">01</b> / <span id="totalNo">10</span></div>
+
+<main class="deck" id="deck">
+
+  <!-- 01 封面 -->
+  <section class="slide active" data-title="封面">
+    <div class="slide-inner">
+      <div class="eyebrow"><span class="bar"></span>AI EMPOWERED TEACHING</div>
+      <h1 class="gradient-text">AI赋能·减负增效</h1>
+      <p class="lead" style="margin-top:30px">从0到1搭建体育教师专属智能工作台</p>
+      <div class="hairline" style="width:min(520px,100%)"></div>
+      <p style="color:#cbd5e1;font-size:15px">分享人：[你的名字] 体育教师</p>
+    </div>
+  </section>
+
+  <!-- 02 痛点引入 -->
+  <section class="slide" data-title="痛点引入">
+    <div class="slide-inner">
+      <div class="eyebrow"><span class="bar"></span>WHY I STARTED</div>
+      <h2>痛点引入：<span class="gradient-text">为什么做？</span></h2>
+      <p class="lead">教师的精力，不该被重复劳动耗尽。</p>
+      <div class="grid-3" style="margin-top:34px">
+        <article class="card glass">
+          <div class="num">01 / DATA</div>
+          <h3>体测数据算到崩溃</h3>
+          <p>期末体测几千条数据，手动算分排榜，耗时一周，且容易出现错项、漏项。</p>
+        </article>
+        <article class="card glass">
+          <div class="num">02 / PRINT</div>
+          <h3>秩序册排版拉扯</h3>
+          <p>校运会秩序册、检录单在 Excel 里来回复制粘贴，反复调整，熬夜脱发。</p>
+        </article>
+        <article class="card glass">
+          <div class="num">03 / TEACHING</div>
+          <h3>大单元教案缺创新</h3>
+          <p>大单元教学设计耗时长、参考资料碎片化，教研压力持续累积。</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- 03 破局思路 -->
+  <section class="slide" data-title="我的破局思路">
+    <div class="slide-inner">
+      <div class="eyebrow"><span class="bar"></span>MY BREAKTHROUGH</div>
+      <div class="split">
+        <div>
+          <h2>我的<span class="gradient-text">破局思路</span></h2>
+          <p class="quote">既然 AI 会写代码，<br>那我这个体育老师<br>为什么不能当<span class="accent">“产品经理”</span>？</p>
+          <div class="tech-note">不是等别人做工具，而是把真实教学痛点翻译成需求，再交给 AI 一起实现。</div>
+        </div>
+        <div>
+          <div class="glass card">
+            <div class="mini-label">TWO TOOLS</div>
+            <h3 style="margin-top:10px">两款神器</h3>
+            <div class="flow" style="margin-top:18px">
+              <span class="node">WorkBuddy<br><small class="muted">本地开发</small></span>
+              <span class="arrow">+</span>
+              <span class="node">云端大模型<br><small class="muted">AI 能力</small></span>
+            </div>
+            <div class="hairline"></div>
+            <div class="grid-2">
+              <div><div class="mini-label">VERSION A</div><h3 style="margin-top:8px">线上云端 AI 版</h3><p>随时调用，擅长生成与分析</p></div>
+              <div><div class="mini-label">VERSION B</div><h3 style="margin-top:8px">本地离线安全版</h3><p>数据留在电脑，断网可用</p></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 04 线上AI版：大单元 -->
+  <section class="slide" data-title="线上AI版：大单元超级外脑">
+    <div class="slide-inner">
+      <div class="eyebrow"><span class="bar"></span>ONLINE AI / PLANNING</div>
+      <h2>线上AI版——大单元的<span class="gradient-text">“超级外脑”</span></h2>
+      <p class="lead">把一句教学需求，变成一套可落地的大单元设计。</p>
+      <div class="split" style="margin-top:30px">
+        <div class="glass card">
+          <div class="mini-label">INPUT</div>
+          <h3 style="margin-top:8px;font-size:34px">三年级 · 立定跳远</h3>
+          <div class="flow" style="margin-top:18px">
+            <span class="node">一键生成</span><span class="arrow">→</span>
+            <span class="node" style="border-color:rgba(52,211,153,.45)">18 课时详实计划</span>
+          </div>
+          <div class="result-strip">
+            <div><b>18</b><span>课时计划</span></div>
+            <div><b>3</b><span>学习目标维度</span></div>
+            <div><b>6</b><span>评价任务</span></div>
+            <div><b>1</b><span>完整单元</span></div>
+          </div>
+        </div>
+        <div>
+          <div class="glass card">
+            <div class="tag">TECH HIGHLIGHT</div>
+            <h3>攻克 AI 长文本截断</h3>
+            <p>采用纯文本流式输出与分段解析，长内容边生成边落位，避免一次输出被截断。</p>
+            <div class="hairline"></div>
+            <div class="problem-line"><span class="x">×</span><span>整段生成容易中途断开</span></div>
+            <div class="problem-line"><span style="color:var(--green);font-weight:800">✓</span><span>流式分段，稳定完整输出</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05 线上AI版：体测数据 -->
+  <section class="slide" data-title="线上AI版：体测数据极速闭环">
+    <div class="slide-inner">
+      <div class="eyebrow"><span class="bar"></span>ONLINE AI / DATA</div>
+      <h2>线上AI版——体测数据的<span class="gradient-text">“极速闭环”</span></h2>
+      <p class="lead">从原始成绩到可视化决策，只保留有价值的判断。</p>
+      <div class="dash" style="margin-top:30px">
+        <div class="glass dash-card">
+          <div class="dash-top"><b>BI 数据看板</b><span>班级对比 / 关键指标</span></div>
+          <div class="bars">
+            <div class="bar-wrap"><div class="bar" style="height:68%"></div><small>1班</small></div>
+            <div class="bar-wrap"><div class="bar cool" style="height:82%"></div><small>2班</small></div>
+            <div class="bar-wrap"><div class="bar warm" style="height:46%"></div><small>3班</small></div>
+            <div class="bar-wrap"><div class="bar" style="height:74%"></div><small>4班</small></div>
+            <div class="bar-wrap"><div class="bar cool" style="height:91%"></div><small>5班</small></div>
+          </div>
+        </div>
+        <div class="glass dash-card">
+          <div class="dash-top"><b>关键指标</b><span>自动比对</span></div>
+          <div class="rings">
+            <div class="ring">
+              <svg viewBox="0 0 120 120"><circle class="track" cx="60" cy="60" r="48"/><circle class="value" cx="60" cy="60" r="48" stroke-dasharray="301" stroke-dashoffset="196"/></svg>
+              <b>35%</b><span>肥胖率</span>
+            </div>
+            <div class="ring">
+              <svg viewBox="0 0 120 120"><circle class="track" cx="60" cy="60" r="48"/><circle class="value orange" cx="60" cy="60" r="48" stroke-dasharray="301" stroke-dashoffset="105"/></svg>
+              <b>65%</b><span>优秀率</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="tech-note">技术亮点：依据国家学生体质健康标准自动算分，错项、缺项、异常值智能校验。</div>
+    </div>
+  </section>
+
+  <!-- 06 为什么本地离线版 -->
+  <section class="slide" data-title="为什么开发本地离线版">
+    <div class="slide-inner">
+      <div class="eyebrow"><span class="bar"></span>WHY OFFLINE MATTERS</div>
+      <div class="split">
+        <div>
+          <h2>为什么我要开发<span class="gradient-text">“本地离线版”</span>？</h2>
+          <div class="problem-line"><span class="x">×</span><span>学校操场没网，云端工具打不开</span></div>
+          <div class="problem-line"><span class="x">×</span><span>云端数据容易误删，责任边界不清</span></div>
+          <div class="problem-line"><span class="x">×</span><span>学生数据隐私与安全担忧</span></div>
+          <div class="tech-note">核心逻辑：把系统装进电脑文件夹，断网也能跑。</div>
+        </div>
+        <div class="folder-visual">
+          <div class="folder-icon"></div>
+          <div style="position:absolute;left:24px;bottom:22px;font-size:12px;color:var(--muted);letter-spacing:.12em">NO NETWORK REQUIRED</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 07 本地版核心技术 -->
+  <section class="slide" data-title="本地版核心技术：安全与极速">
+    <div class="slide-inner">
+      <div class="eyebrow"><span class="bar"></span>LOCAL CORE TECHNOLOGY</div>
+      <h2>本地版核心技术——<span class="gradient-text">安全与极速</span></h2>
+      <div class="grid-3" style="margin-top:28px">
+        <article class="glass card">
+          <div class="tag">FILE SYSTEM</div>
+          <h3>直接读写本地文件夹</h3>
+          <p>使用 File System Access API，授权一次，后续刷新自动重连指定文件夹。</p>
+        </article>
+        <article class="glass card">
+          <div class="tag">SAFETY</div>
+          <h3>数据防覆盖机制</h3>
+          <p>空数据无法覆盖已有数据；写入前先读旧文件校验，明显变少必须确认。</p>
+        </article>
+        <article class="glass card">
+          <div class="tag">SPEED</div>
+          <h3>纯本地运算</h3>
+          <p>数据不上传云端，在本地完成计算、排序与统计，响应更快。</p>
+        </article>
+      </div>
+      <div class="metrics">
+        <div class="metric"><b>5000</b><span>条数据本地处理</span></div>
+        <div class="metric"><b>5 ms</b><span>极速完成核心计算</span></div>
+        <div class="metric"><b>0</b><span>条数据上传云端</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 08 运动会编排大脑 -->
+  <section class="slide" data-title="本地版核心功能：运动会编排大脑">
+    <div class="slide-inner">
+      <div class="eyebrow"><span class="bar"></span>LOCAL CORE / SCHEDULING</div>
+      <h2>运动会编排<span class="gradient-text">“大脑”</span></h2>
+      <p class="lead">把规则交给系统，把判断留给自己。</p>
+      <div class="pipeline" style="margin-top:24px">
+        <div class="pipe track"><b>径赛集中</b><span>短跑项目按时间轴紧凑排布，减少空档。</span></div>
+        <div class="pipe field"><b>田赛并行</b><span>跳远、铅球等多场地同时推进。</span></div>
+        <div class="pipe rest"><b>长跑休息避让</b><span>自动识别休息冲突，避免运动员连轴参赛。</span></div>
+      </div>
+      <div class="shot-placeholder">
+        <div>
+          <svg width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="margin:auto"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m3 17 5-5 4 4 3-3 6 6"/></svg>
+          <div style="font-size:16px;color:#cbd5e1;font-weight:700">在此插入真实截图</div>
+          <div style="font-size:12px;margin-top:8px">建议：赛程编排结果 / 多场地并行时间轴界面</div>
+        </div>
+      </div>
+      <div class="pill-row" style="margin-top:18px">
+        <span class="pill">裁判管理</span><span class="pill">检录单</span><span class="pill">成绩记录表</span><span class="pill">一键拼版打印</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 09 教师成长 -->
+  <section class="slide" data-title="AI时代的体育教师成长">
+    <div class="slide-inner">
+      <div class="eyebrow"><span class="bar"></span>GROWTH IN THE AI ERA</div>
+      <h2>AI时代的<span class="gradient-text">体育教师成长</span></h2>
+      <div class="compare">
+        <div class="box before">
+          <h3>以前</h3>
+          <ul>
+            <li>把时间花在找数据</li>
+            <li>把时间花在排表格</li>
+            <li>把时间花在复制粘贴</li>
+          </ul>
+        </div>
+        <div class="box after">
+          <h3>现在</h3>
+          <ul>
+            <li>把时间花在学情分析</li>
+            <li>把时间花在运动处方设计</li>
+            <li>把时间花在真正关注学生</li>
+          </ul>
+        </div>
+      </div>
+      <div class="autopilot">AI 是<span class="gradient-text">副驾驶</span>，老师的专业判断永远是主导。</div>
+    </div>
+  </section>
+
+  <!-- 10 致谢与体验 -->
+  <section class="slide" data-title="致谢与体验">
+    <div class="slide-inner closing">
+      <div class="eyebrow" style="justify-content:center"><span class="bar"></span>THANK YOU</div>
+      <div class="quote">“不要等别人给你做工具，<br><span class="gradient-text">用 AI 自己做一个。</span>”</div>
+      <div class="qr-wrap">
+        <div class="qr-placeholder" aria-label="二维码占位图">
+          <svg viewBox="0 0 100 100" aria-hidden="true">
+            <rect width="100" height="100" fill="#fff"/>
+            <g fill="#0f172a">
+              <rect x="6" y="6" width="24" height="24"/><rect x="10" y="10" width="16" height="16" fill="#fff"/><rect x="14" y="14" width="8" height="8"/>
+              <rect x="70" y="6" width="24" height="24"/><rect x="74" y="10" width="16" height="16" fill="#fff"/><rect x="78" y="14" width="8" height="8"/>
+              <rect x="6" y="70" width="24" height="24"/><rect x="10" y="74" width="16" height="16" fill="#fff"/><rect x="14" y="78" width="8" height="8"/>
+              <rect x="40" y="8" width="6" height="6"/><rect x="50" y="8" width="4" height="4"/><rect x="60" y="12" width="6" height="6"/>
+              <rect x="38" y="24" width="4" height="4"/><rect x="52" y="28" width="8" height="8"/><rect x="66" y="34" width="4" height="4"/>
+              <rect x="8" y="42" width="8" height="8"/><rect x="24" y="48" width="4" height="4"/><rect x="38" y="40" width="6" height="6"/>
+              <rect x="52" y="48" width="4" height="4"/><rect x="64" y="44" width="8" height="8"/><rect x="82" y="40" width="6" height="6"/>
+              <rect x="10" y="60" width="6" height="6"/><rect x="26" y="62" width="8" height="8"/><rect x="42" y="58" width="4" height="4"/>
+              <rect x="56" y="66" width="6" height="6"/><rect x="72" y="60" width="4" height="4"/><rect x="86" y="64" width="8" height="8"/>
+              <rect x="38" y="82" width="8" height="8"/><rect x="52" y="78" width="4" height="4"/><rect x="66" y="86" width="6" height="6"/>
+              <rect x="78" y="82" width="4" height="4"/><rect x="88" y="90" width="6" height="6"/>
+            </g>
+          </svg>
+        </div>
+        <div class="qr-copy">
+          <b>扫码体验工作台</b>
+          <span>在此放置体验链接二维码。可现场扫码查看线上版本，或直接体验本地离线版安装方式。</span>
+        </div>
+      </div>
+      <p class="muted" style="margin-top:30px;font-size:13px">感谢聆听 · 欢迎交流</p>
+    </div>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var dots = document.getElementById('dots');
+  var progress = document.getElementById('progress');
+  var currentNo = document.getElementById('currentNo');
+  var totalNo = document.getElementById('totalNo');
+  var current = 0;
+  var lock = false;
+
+  totalNo.textContent = String(slides.length).padStart(2, '0');
+  dots.innerHTML = slides.map(function (s, i) {
+    return '<button class="dot-btn' + (i === 0 ? ' active' : '') + '" type="button" data-i="' + i + '" aria-label="第' + (i + 1) + '页：' + s.getAttribute('data-title') + '"></button>';
+  }).join('');
+
+  function updateNav() {
+    var btns = dots.querySelectorAll('.dot-btn');
+    Array.prototype.forEach.call(btns, function (b, i) { b.classList.toggle('active', i === current); });
+    progress.style.width = ((current + 1) / slides.length * 100) + '%';
+    currentNo.textContent = String(current + 1).padStart(2, '0');
+  }
+
+  function showSlide(index) {
+    var next = Math.max(0, Math.min(slides.length - 1, index));
+    if (next === current) return;
+    slides.forEach(function (s, i) {
+      s.classList.remove('active', 'before', 'after');
+      if (i === next) s.classList.add('active');
+      else if (i < next) s.classList.add('before');
+      else s.classList.add('after');
+    });
+    current = next;
+    updateNav();
+  }
+
+  function nextSlide() { showSlide(current + 1); }
+  function prevSlide() { showSlide(current - 1); }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+    } else if (document.exitFullscreen) {
+      document.exitFullscreen();
+    }
+  }
+
+  document.addEventListener('keydown', function (e) {
+    var tag = (e.target && e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea') return;
+    if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); nextSlide(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); prevSlide(); }
+    else if (e.key === 'Home') { e.preventDefault(); showSlide(0); }
+    else if (e.key === 'End') { e.preventDefault(); showSlide(slides.length - 1); }
+    else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFullscreen(); }
+  });
+
+  dots.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('.dot-btn') : null;
+    if (b) showSlide(parseInt(b.getAttribute('data-i'), 10));
+  });
+
+  document.getElementById('fullscreenBtn').addEventListener('click', toggleFullscreen);
+
+  window.addEventListener('wheel', function (e) {
+    if (lock || Math.abs(e.deltaY) < 24) return;
+    lock = true;
+    setTimeout(function () { lock = false; }, 680);
+    showSlide(current + (e.deltaY > 0 ? 1 : -1));
+  }, { passive: true });
+
+  var startX = 0;
+  window.addEventListener('touchstart', function (e) { startX = e.changedTouches[0].clientX; }, { passive: true });
+  window.addEventListener('touchend', function (e) {
+    var dx = e.changedTouches[0].clientX - startX;
+    if (Math.abs(dx) > 60) showSlide(current + (dx < 0 ? 1 : -1));
+  }, { passive: true });
+
+  // 封面粒子飞行特效：全屏、低依赖、自动适配窗口
+  var canvas = document.getElementById('particles');
+  var ctx = canvas.getContext('2d');
+  var particles = [];
+  var w = 0, h = 0, dpr = 1;
+
+  function makeParticle() {
+    return {
+      x: Math.random() * w,
+      y: Math.random() * h,
+      vx: (Math.random() - .5) * .42,
+      vy: (Math.random() - .5) * .42,
+      r: Math.random() * 1.8 + .6,
+      a: Math.random() * .5 + .25
+    };
+  }
+  function resizeParticles() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    w = window.innerWidth;
+    h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    var count = Math.min(120, Math.max(42, Math.floor(w / 14)));
+    particles = [];
+    for (var i = 0; i < count; i++) particles.push(makeParticle());
+  }
+  function drawParticles() {
+    ctx.clearRect(0, 0, w, h);
+    for (var i = 0; i < particles.length; i++) {
+      var p = particles[i];
+      p.x += p.vx; p.y += p.vy;
+      if (p.x < -20) p.x = w + 20;
+      if (p.x > w + 20) p.x = -20;
+      if (p.y < -20) p.y = h + 20;
+      if (p.y > h + 20) p.y = -20;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(148,210,255,' + p.a + ')';
+      ctx.fill();
+      for (var j = i + 1; j < particles.length; j++) {
+        var q = particles[j];
+        var dx = p.x - q.x, dy = p.y - q.y;
+        var d2 = dx * dx + dy * dy;
+        if (d2 < 15000) {
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y);
+          ctx.lineTo(q.x, q.y);
+          ctx.strokeStyle = 'rgba(79,140,255,' + (0.12 * (1 - d2 / 15000)) + ')';
+          ctx.lineWidth = .7;
+          ctx.stroke();
+        }
+      }
+    }
+    requestAnimationFrame(drawParticles);
+  }
+
+  resizeParticles();
+  window.addEventListener('resize', resizeParticles);
+  drawParticles();
+  updateNav();
+})();
+</script>
+</body>
+</html>

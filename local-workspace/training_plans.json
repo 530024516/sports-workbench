@@ -1,0 +1,56 @@
+{
+  "schema": "training_plans_v1",
+  "app": "校队训练计划",
+  "version": "1.0.0",
+  "updatedAt": "2026-12-01T02:23:46.387Z",
+  "roster": [
+    {
+      "id": "id_mx368xho_xrfn7n",
+      "name": "吕非凡",
+      "grade": "六年级3班",
+      "event": "排球"
+    },
+    {
+      "id": "id_mx36dqe4_noxx73",
+      "name": "刘晨曦",
+      "grade": "六年级2班",
+      "event": "排球"
+    },
+    {
+      "id": "id_mx36dqe4_y0wf7p",
+      "name": "何天豪",
+      "grade": "六年级2班",
+      "event": "排球"
+    },
+    {
+      "id": "id_mx36dqe4_4v03de",
+      "name": "唐宇谨洋",
+      "grade": "六年级",
+      "event": "排球"
+    },
+    {
+      "id": "id_mx42n7bd_1wfont",
+      "name": "黄俊杰",
+      "grade": "六年级3班",
+      "event": "排球"
+    },
+    {
+      "id": "id_mx42nzdd_5q6deb",
+      "name": "周鑫锐",
+      "grade": "六年级1班",
+      "event": "排球"
+    }
+  ],
+  "plans": {
+    "2026-11-30": [
+      {
+        "theme": "恢复训练",
+        "goal": "熟悉球",
+        "moves": "垫球100\n对墙300\n移动200米",
+        "sets": "",
+        "intensity": "中",
+        "id": "id_mx42p6tv_881g7c"
+      }
+    ]
+  }
+}

@@ -5,8 +5,8 @@
 
 const Layout = {
   DISPLAY_SETTINGS_KEY: 'pe_workbench_display_settings_v1',
-  /** 侧边栏折叠状态（只存本地，不上云） */
-  SIDEBAR_COLLAPSED_KEY: 'pe_sidebar_collapsed',
+  /** 遗留的旧折叠状态：启动时忽略并清理，保证每次刷新都是全展开 */
+  LEGACY_SIDEBAR_COLLAPSED_KEY: 'pe_sidebar_collapsed',
   defaultDisplaySettings: {
     workspaceName: '体育老师工作台',
     teacherName: '体育老师',
@@ -41,7 +41,22 @@ const Layout = {
         { id: 'fitness-assistant', label: '健身助手', icon: '🏋️', href: 'fitness-assistant.html' },
       ],
     },
+    /* 💻 独立子项目：纯前端本地版，不加载任何线上脚本 / 鉴权 / 云同步 */
+    {
+      id: 'local-workspace',
+      label: '离线全能工作台',
+      icon: '💻',
+      href: '/local-workspace/index.html',
+      target: '_blank',
+      rel: 'noopener noreferrer',
+    },
   ],
+
+  /** 外链导航项（新标签页打开）的 a 标签属性 */
+  navTargetAttrs(item) {
+    if (!item?.target) return '';
+    return ` target="${this.escapeHTML(item.target)}" rel="${this.escapeHTML(item.rel || 'noopener noreferrer')}"`;
+  },
 
   getDisplaySettings() {
     try {
@@ -75,20 +90,17 @@ const Layout = {
       <nav class="sidebar-nav">
         ${this.navigation.map(item => item.children
           ? `<div class="nav-group" data-nav-group="${item.id}">
-              <button class="nav-group-toggle" type="button" aria-expanded="false"
-                aria-controls="navGroup-${item.id}" data-tip="${this.escapeHTML(item.label)}"
-                onclick="Layout.toggleNavigationGroup('${item.id}')">
+              <div class="nav-group-title" data-tip="${this.escapeHTML(item.label)}">
                 <span class="nav-icon">${item.icon}</span>
                 <span class="nav-text">${item.label}</span>
-                <span class="nav-group-chevron" aria-hidden="true">▾</span>
-              </button>
-              <div class="nav-submenu" id="navGroup-${item.id}" hidden>
+              </div>
+              <div class="nav-submenu" id="navGroup-${item.id}">
                 ${item.children.map(child => `<a class="nav-item nav-subitem" data-page="${child.id}" href="${child.href}" data-tip="${this.escapeHTML(child.label)}">
                   <span class="nav-icon">${child.icon}</span><span class="nav-text">${child.label}</span>
                 </a>`).join('')}
               </div>
             </div>`
-          : `<a class="nav-item nav-root-item" data-page="${item.id}" href="${item.href}" data-tip="${this.escapeHTML(item.label)}">
+          : `<a class="nav-item nav-root-item" data-page="${item.id}" href="${item.href}"${this.navTargetAttrs(item)} data-tip="${this.escapeHTML(item.label)}">
               <span class="nav-icon">${item.icon}</span><span class="nav-text">${item.label}</span>
             </a>`
         ).join('')}
@@ -197,8 +209,9 @@ const Layout = {
       return;
     }
 
-    /* 先把折叠状态挂到 body 上，再渲染布局 —— 避免刷新时侧边栏"闪一下" */
-    this.applySidebarState(this.isSidebarCollapsed());
+    /* 🚫 分组菜单永久展开：忽略并清理旧折叠状态，每次刷新都从全展开开始 */
+    this.clearLegacySidebarState();
+    this.applySidebarState(false);
 
     root.innerHTML = `
       <div class="app-layout">
@@ -216,7 +229,7 @@ const Layout = {
     this.bindMobileNav(root);
     this.bindSidebarTooltip(root);
     this.bindOfflineBadge();          // 🌐 顶栏离线状态标签（断网时显示）
-    this.applySidebarState(this.isSidebarCollapsed());
+    this.applySidebarState(false);
 
     this.applyDisplaySettings(root);
     window.addEventListener('storage', event => {
@@ -225,42 +238,25 @@ const Layout = {
 
     const activePage = this.resolvePage(pageName);
     const activeItem = root.querySelector(`.nav-item[data-page="${activePage}"]`);
-    if (activeItem) {
-      activeItem.classList.add('active');
-      const group = activeItem.closest('.nav-group');
-      if (group) {
-        group.classList.add('has-active-page');
-        this.setNavigationGroupExpanded(group.dataset.navGroup, true);
-      }
-    }
+    if (activeItem) activeItem.classList.add('active');
   },
 
   /* ==========================================================================
    * 侧边栏折叠
    * ========================================================================== */
 
-  /** 读折叠状态（localStorage；Store 的本地镜像就是 localStorage） */
-  isSidebarCollapsed() {
-    try {
-      const value = Store.read(this.SIDEBAR_COLLAPSED_KEY, false);
-      return value === true || value === 'true';
-    } catch (error) {
-      console.error('读取侧边栏折叠状态失败', error);
-      return false;
-    }
+  /** 🧹 清理旧折叠状态：它不再影响任何页面，刷新永远是全展开 */
+  clearLegacySidebarState() {
+    try { localStorage.removeItem(this.LEGACY_SIDEBAR_COLLAPSED_KEY); } catch (error) { /* 忽略 */ }
   },
 
-  /** 写折叠状态（只落本地，不上云） */
-  saveSidebarCollapsed(collapsed) {
-    try {
-      Store.write(this.SIDEBAR_COLLAPSED_KEY, !!collapsed, { push: false });
-    } catch (error) {
-      console.error('保存侧边栏折叠状态失败', error);
-      try { localStorage.setItem(this.SIDEBAR_COLLAPSED_KEY, JSON.stringify(!!collapsed)); } catch (ignore) { /* 忽略 */ }
-    }
-  },
+  /** 兼容旧调用：不再读取本地存储，永远返回「未折叠」 */
+  isSidebarCollapsed() { return false; },
 
-  /** 把折叠状态应用到页面（body 上的 class 驱动全部样式） */
+  /** 兼容旧调用：不再持久化，只清理遗留键（☰ 只在本次会话内生效） */
+  saveSidebarCollapsed() { this.clearLegacySidebarState(); },
+
+  /** 把当前展开状态应用到页面（body 上的 class 驱动全部样式） */
   applySidebarState(collapsed) {
     const isCollapsed = !!collapsed;
     document.body.classList.toggle('sidebar-collapsed', isCollapsed);
@@ -273,11 +269,12 @@ const Layout = {
     return isCollapsed;
   },
 
-  /** 点 ☰ → 折叠 / 展开 */
+  /** 点 ☰ → 只在本次会话折叠 / 展开，绝不写回 localStorage */
   toggleSidebar() {
     const collapsed = !document.body.classList.contains('sidebar-collapsed');
-    this.saveSidebarCollapsed(collapsed);
     this.applySidebarState(collapsed);
+    this.clearLegacySidebarState();
+    return collapsed;
   },
 
   /**
@@ -293,7 +290,7 @@ const Layout = {
       if (tip) { tip.remove(); tip = null; }
     };
 
-    root.querySelectorAll('.nav-item, .nav-group-toggle').forEach(item => {
+    root.querySelectorAll('.nav-item, .nav-group-title').forEach(item => {
       item.addEventListener('mouseenter', () => {
         if (!document.body.classList.contains('sidebar-collapsed')) return;
         const label = item.getAttribute('data-tip');
@@ -415,21 +412,13 @@ const Layout = {
     return pageAliases[pageName] || pageName;
   },
 
-  toggleNavigationGroup(groupId) {
-    const group = document.querySelector(`.nav-group[data-nav-group="${groupId}"]`);
-    if (!group) return;
-    const isExpanded = group.querySelector('.nav-group-toggle')?.getAttribute('aria-expanded') === 'true';
-    this.setNavigationGroupExpanded(groupId, !isExpanded);
-  },
+  /* 🚫 分组折叠已取消：保留这两个方法只为兼容旧调用，不再做任何折叠动作 */
+  toggleNavigationGroup() {},
 
-  setNavigationGroupExpanded(groupId, expanded) {
+  setNavigationGroupExpanded(groupId) {
     const group = document.querySelector(`.nav-group[data-nav-group="${groupId}"]`);
-    const toggle = group?.querySelector('.nav-group-toggle');
     const submenu = group?.querySelector('.nav-submenu');
-    if (!toggle || !submenu) return;
-    group.classList.toggle('is-expanded', expanded);
-    toggle.setAttribute('aria-expanded', String(expanded));
-    submenu.hidden = !expanded;
+    if (submenu) submenu.hidden = false;   // 只允许「保持展开」，不允许收起
   },
 };
 
