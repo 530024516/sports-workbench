@@ -50,7 +50,7 @@ const AI_ROUTES = {
   '/api/fitness': 'fitness',
 };
 
-// Supabase 配置状态（不下发密钥，密钥只存在于服务端 process.env）
+// CloudBase 配置状态（不下发密钥，密钥只存在于服务端 process.env）
 function sendSupabaseConfig(req, res) {
   if (!isConfigAllowed(req)) {
     res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -81,7 +81,7 @@ function isConfigAllowed(req) {
 /* ---------------------------------------------------------------------------
  * 崩溃可观测性 + 请求兜底。
  * 以前 /api/data 的 handleDataRequest 是 async，这里直接调用、既不 await 也不 catch：
- * 写 Supabase 报错 / 客户端提前断开时 sendJson 抛错 → 未处理的 Promise 拒绝 →
+ * 写 CloudBase 报错 / 客户端提前断开时 sendJson 抛错 → 未处理的 Promise 拒绝 →
  * Node 进程退出 → 浏览器只看到 502 Bad Gateway 和 "signal is aborted"，
  * 控制台一个栈都看不到。现在：打印真实崩溃栈 + 单个请求失败不再带走整个进程。
  * ⚠️ 本文件只用于本地开发服务器（Vercel 不走这里）。
@@ -89,7 +89,7 @@ function isConfigAllowed(req) {
 function logCrash(kind, error) {
   console.error(`\n[server] ⛔ ${kind} —— 已捕获并打印真实崩溃栈，进程继续运行`);
   console.error(error?.stack || String(error));
-  console.error('[server] 排障提示：栈里若出现 supabase / writeData，请检查 SUPABASE_URL、表结构与字段类型；'
+  console.error('[server] 排障提示：栈里若出现 cloudbase-rest / writeData，请检查 CLOUDBASE_ENV_ID、表结构与字段类型；'
     + '若出现 headersSent / EPIPE，说明客户端请求已提前 abort\n');
 }
 process.on('uncaughtException', error => logCrash('uncaughtException 未捕获异常', error));
@@ -192,6 +192,6 @@ server.requestTimeout = Math.max(server.requestTimeout || 0, AI_TIMEOUT_MS + 300
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`体育教师工作台运行中: http://localhost:${PORT}`);
   console.log(supabase.isSupabaseConfigured()
-    ? `数据存储: Supabase（${supabase.getConfigSource()} key）`
-    : '数据存储: localStorage（未检测到 SUPABASE_URL / SUPABASE_ANON_KEY）');
+    ? `数据存储: 腾讯云 CloudBase PostgreSQL（${supabase.getConfigSource()} key）`
+    : '数据存储: localStorage（未检测到 CLOUDBASE_ENV_ID / CLOUDBASE_SERVICE_KEY）');
 });

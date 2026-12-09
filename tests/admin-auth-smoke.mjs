@@ -63,8 +63,8 @@ function makeReqRes({ method = 'POST', url = '/api/data', headers = {}, body = n
 
 console.log('\n🧪 管理员 / 游客 权限回归测试\n');
 
-process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'https://example.supabase.co';
-process.env.SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || 'test-anon-key';
+process.env.CLOUDBASE_ENV_ID = process.env.CLOUDBASE_ENV_ID || 'test-env';
+process.env.CLOUDBASE_SERVICE_KEY = process.env.CLOUDBASE_SERVICE_KEY || 'test-service-key';
 
 await test('① GET（读数据）一律放行，不需要密码', () => {
   const { auth } = loadAuth(SECRET);

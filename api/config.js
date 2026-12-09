@@ -1,9 +1,9 @@
 /**
- * Vercel Serverless Function：Supabase 配置状态
+ * Vercel Serverless Function：CloudBase 配置状态
  *
  * 只返回「是否已配置」的布尔值，不下发任何密钥——
- * SUPABASE_URL / SUPABASE_ANON_KEY 只在服务端 process.env 中使用，浏览器拿不到。
- * 环境变量：SUPABASE_URL、SUPABASE_ANON_KEY（可选 SUPABASE_SERVICE_ROLE_KEY）
+ * CLOUDBASE_ENV_ID / CLOUDBASE_SERVICE_KEY 只在服务端 process.env 中使用，浏览器拿不到。
+ * 环境变量：CLOUDBASE_ENV_ID、CLOUDBASE_SERVICE_KEY（可选 CLOUDBASE_PUBLISHABLE_KEY）
  */
 import supabase from '../lib/supabase.js';
 

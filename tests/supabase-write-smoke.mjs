@@ -381,8 +381,8 @@ await test('⑬ 批量迁移：空的那一项标记为 skipped-empty（不算�
 });
 
 await test('⑭ 接口层：空载荷写入返回 400（不是 5xx —— 否则前端会无限重试刷屏）', async () => {
-  process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'https://example.supabase.co';
-  process.env.SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || 'test-anon-key';
+  process.env.CLOUDBASE_ENV_ID = process.env.CLOUDBASE_ENV_ID || 'test-env';
+  process.env.CLOUDBASE_SERVICE_KEY = process.env.CLOUDBASE_SERVICE_KEY || 'test-service-key';
   // 带上管理员密码：这条用例验的是"空载荷被拒"，不是权限（权限由 admin-auth-smoke 覆盖）
   process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'e2e-admin-secret';
   const { handleDataRequest } = require(path.join(ROOT, 'lib/data-api.js'));
@@ -508,8 +508,8 @@ await test('㉑ 其它键的写入日志仍打印 value 长度与前 100 字符'
 });
 
 await test('㉒ 接口层：退役键 POST 不再谎报 count:1 的假成功', async () => {
-  process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'https://example.supabase.co';
-  process.env.SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || 'test-anon-key';
+  process.env.CLOUDBASE_ENV_ID = process.env.CLOUDBASE_ENV_ID || 'test-env';
+  process.env.CLOUDBASE_SERVICE_KEY = process.env.CLOUDBASE_SERVICE_KEY || 'test-service-key';
   process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'e2e-admin-secret';
   const { handleDataRequest } = require(path.join(ROOT, 'lib/data-api.js'));
   const req = {
@@ -633,8 +633,8 @@ await test('㉛ inspect 诊断 + 接口层 POST：都认得 pe_students 已退�
   equal(info.wholeTable, true, '说明它是整表型旧数据');
   equal(accesses.filter(item => item.op === 'select').length, 0, 'inspect 不查表、更不删行');
 
-  process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'https://example.supabase.co';
-  process.env.SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || 'test-anon-key';
+  process.env.CLOUDBASE_ENV_ID = process.env.CLOUDBASE_ENV_ID || 'test-env';
+  process.env.CLOUDBASE_SERVICE_KEY = process.env.CLOUDBASE_SERVICE_KEY || 'test-service-key';
   process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'e2e-admin-secret';
   const { handleDataRequest } = require(path.join(ROOT, 'lib/data-api.js'));
   const req = {
@@ -677,6 +677,37 @@ await test('㉝ 清空 4735 行：直接 DELETE 全表并校验 COUNT=0，绝不
   assert(deletes.length >= 1, '必须真的发出 DELETE');
   const idSelects = accesses.filter(item => item.op === 'select' && item.table === 'fitness_records').length;
   assert(idSelects <= 2, `只允许 COUNT 校验，不许再拉回全部 ID（实际 ${idSelects} 次 SELECT）`);
+});
+
+await test('㉞ 删除并发保护用时间戳比较：CloudBase +08:00 不能再误判为并发新数据', async () => {
+  const { client, rowsOf } = makeFakeSupabase({
+    lesson_plans: [
+      {
+        id: 'L-TZ',
+        data: { title: '待删除教案' },
+        updated_at: '2026-12-10T08:00:00+08:00', // = 2026-12-10T00:00:00Z
+      },
+      { id: 'L-KEEP', data: { title: '保留教案' }, updated_at: '2026-12-09T00:00:00Z' },
+    ],
+  });
+  const report = await writeCollectionRows(client, 'lesson_plans', [{ id: 'L-KEEP', title: '保留教案' }], {
+    deletedIds: ['L-TZ'],
+    reference: '2026-12-10T00:00:01.000Z',
+  });
+  equal(rowsOf('lesson_plans').size, 1, '待删行必须真的删掉，保留行不动');
+  equal(report.removed, 1, '删除报告也要如实返回 1');
+});
+
+await test('㉟ 同一 snapshotAt 写入后立即可删除：不再用服务器时间打 updated_at', async () => {
+  const { client, rowsOf } = makeFakeSupabase({ lesson_plans: [] });
+  const snapshotAt = '2026-12-10T00:32:00.000Z';
+  await writeData('pe_lesson_plans', [{ id: 'L-TEMP', title: '临时教案' }], { client, snapshotAt });
+  const report = await writeData('pe_lesson_plans', [{ id: 'L-KEEP', title: '保留教案' }], {
+    client, snapshotAt, deletedIds: ['L-TEMP'],
+  });
+  equal(rowsOf('lesson_plans').size, 1, '刚写入的行必须能被同一快照删除');
+  equal(report.removed, 1, '删除报告为 1');
+  equal(report.keptConcurrent, 0, '不能再把自写行误判为并发新数据');
 });
 
 const failed = results.filter(result => !result.ok);

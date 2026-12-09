@@ -3,8 +3,8 @@ import adminAuth from '../lib/admin-auth.js';
 
 /**
  * Vercel Serverless Function：统一数据读写
- * 与本地 server.js 共用 lib/data-api.js，因此共用同一套 Supabase 客户端配置
- * （SUPABASE_URL / SUPABASE_ANON_KEY 在 Vercel 项目环境变量中配置）。
+ * 与本地 server.js 共用 lib/data-api.js，因此共用同一套 CloudBase PG 客户端配置
+ * （CLOUDBASE_ENV_ID / CLOUDBASE_SERVICE_KEY 在 Vercel 项目环境变量中配置）。
  *
  * ⛔ 权限闸门：读放行，写必须带 X-Admin-Password。
  *    lib/data-api.js 里已经拦了一道，这里再显式拦一次 ——
@@ -19,7 +19,7 @@ import adminAuth from '../lib/admin-auth.js';
  */
 const DATA_MAX_BODY_BYTES = 10 * 1024 * 1024;
 
-/** 大 payload 写 Supabase 需要更长时间：30s 容易在写库途中被平台掐成 502 */
+/** 大 payload 写 CloudBase 需要更长时间：30s 容易在写库途中被平台掐成 502 */
 export const config = { maxDuration: 60 };
 
 export default async function handler(req, res) {
