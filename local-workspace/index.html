@@ -10,8 +10,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="体育工作台">
-<link rel="icon" type="image/png" href="/favicon.png">
-<link rel="apple-touch-icon" href="/favicon.png">
+<link rel="apple-touch-icon" href="./icon.png">
+<link rel="icon" type="image/png" sizes="512x512" href="./icon.png">
 <!--
   架构说明：
   1. 纯本地运行，无后端、无外部 CDN / 框架 / 字体 / 图表库，所有 CSS/JS 内联。
@@ -960,8 +960,10 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
 .entry-tree{display:flex;flex-direction:column;min-width:0;border-right:1px solid var(--line);background:#fbfdff}
 .entry-tree-head{padding:14px 16px;font-size:14px;font-weight:700;border-bottom:1px solid var(--line)}
 .entry-tree-scroll{flex:1;overflow:auto;max-height:600px;padding:10px 8px}
-.entry-tree-foot{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line);background:#fff}
+.entry-tree-foot{display:flex;flex-wrap:wrap;gap:8px;padding:10px;border-top:1px solid var(--line);background:#fff}
 .entry-tree-foot .btn{flex:1;min-height:38px;padding:0 6px;font-size:12px}
+.entry-tree-foot #entryClearUnitsBtn{flex-basis:100%;background:transparent;border-color:transparent;color:#dc2626;font-weight:700}
+.entry-tree-foot #entryClearUnitsBtn:hover{background:#fff1f2;border-color:#fecdd3;color:#b91c1c}
 .et-row{display:flex;align-items:center;gap:6px;min-height:36px;padding:0 8px;border-radius:8px;cursor:pointer;font-size:13px;color:var(--ink)}
 .et-row:hover{background:#eff6ff}
 .et-row.active{background:#dbeafe;color:#1d4ed8;font-weight:700}
@@ -5596,6 +5598,31 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
     };
   }
 
+  // 报名模块：按当前运动员动态识别“真正有人的单位”，避免残留单位影响导出计数
+  function normalizeUnitName(s) { return String(s || '').replace(/\s+/g, '').trim(); }
+  function athleteBelongsToUnit(a, u) {
+    if (!a || !u) return false;
+    if (u.id && a.unitId === u.id) return true;
+    var an = normalizeUnitName(a.unit || a.unitName || '');
+    var un = normalizeUnitName(u.name || '');
+    return !!an && !!un && an === un;
+  }
+  function activeMeetUnits(m) {
+    m = m || currentMeet();
+    if (!m || !Array.isArray(m.units)) return [];
+    var athletes = Array.isArray(m.athletes) ? m.athletes : [];
+    return m.units.filter(function (u) {
+      return athletes.some(function (a) { return athleteBelongsToUnit(a, u); });
+    });
+  }
+  function cleanOrphanUnits(m) {
+    m = m || currentMeet();
+    if (!m || !Array.isArray(m.units)) return 0;
+    var before = m.units.length;
+    m.units = activeMeetUnits(m);
+    return Math.max(0, before - m.units.length);
+  }
+
   // 补齐单个赛事的预留字段，只增不减，不改动已有内容
   function normalizeMeet(m) {
     if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
@@ -5636,6 +5663,8 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
     if (!Array.isArray(m.units)) m.units = [];
     if (!Array.isArray(m.athletes)) m.athletes = [];
     if (!Array.isArray(m.teamEntries)) m.teamEntries = [];
+    // 注意：空单位不能在初始化/保存时自动清理，否则刚添加的单位会被误删。
+    // 孤儿单位只通过报名面板的【清理空单位】按钮手动触发。
     return m;
   }
 
@@ -5705,25 +5734,25 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
     }
   }
 
-  async function saveSportsData() {
+  async function saveSportsData(opts) {
     if (!state.dirHandle) { toast('请先绑定本地文件夹', 'warn'); return false; }
     if (!state.sportsData) return false;
     if (state.saving) { toast('正在写入本地文件，请稍候。', 'warn'); return false; }
     state.sportsData.updatedAt = new Date().toISOString();
     var res;
     state.saving = true;
-    try { res = await safeWriteJSON(SPORTS_FILE, state.sportsData); }
+    try { res = await safeWriteJSON(SPORTS_FILE, state.sportsData, opts); }
     catch (e) { toast('保存失败：' + ((e && e.message) || e), 'error'); return false; }
     finally { state.saving = false; }
     if (!res.ok) { toast('已取消写入：本地 ' + SPORTS_FILE + ' 未改动。', 'warn'); return false; }
     return true;
   }
 
-  async function mutateSports(fn, msg) {
+  async function mutateSports(fn, msg, opts) {
     if (!state.sportsData) return false;
     var snapshot = JSON.stringify(state.sportsData);
     fn();
-    var ok = await saveSportsData();
+    var ok = await saveSportsData(opts);
     if (!ok) { try { state.sportsData = JSON.parse(snapshot); } catch (e) {} }
     refreshSports();
     if (ok && msg) toast(msg, 'success');
@@ -6262,7 +6291,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
         state.meetCurrentId = '';
         state.meetPage = 'overview';
       }
-    }, '赛事「' + (m.name || '未命名赛事') + '」已删除');
+    }, '赛事「' + (m.name || '未命名赛事') + '」已删除', { allowShrink: true });
     if (!ok) return;
     closeModal();
     if (wasCurrent) {
@@ -6681,9 +6710,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
   }
 
   /* ---------- 赛事工作台：左侧 Sidebar 导航 ---------- */
-  /* 🧱 localStorage 按域名共享：本地版所有键统一加 lws: 前缀，绝不碰线上 pe_* 命名空间 */
   var MEET_NAV_LS_KEY = 'lws:pe_meet_nav_collapsed';
-  var MEET_NAV_LS_LEGACY_KEY = 'pe_meet_nav_collapsed';
   var MEET_NAV = [
     { key: 'overview', label: '总览', icon: '📊', type: 'item', page: 'overview' },
     { key: 'pre', label: '赛前', icon: '📅', type: 'group' },
@@ -6702,25 +6729,10 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
   ];
 
   function loadMeetNavCollapsed() {
-    try {
-      var value = localStorage.getItem(MEET_NAV_LS_KEY);
-      if (value === null) {
-        /* 一次性迁移：把旧的无前缀键搬进 lws: 命名空间后删掉，避免污染线上域名存储 */
-        var legacy = localStorage.getItem(MEET_NAV_LS_LEGACY_KEY);
-        if (legacy !== null) {
-          localStorage.setItem(MEET_NAV_LS_KEY, legacy);
-          localStorage.removeItem(MEET_NAV_LS_LEGACY_KEY);
-          value = legacy;
-        }
-      }
-      return value === '1';
-    } catch (e) { return false; }
+    try { return localStorage.getItem(MEET_NAV_LS_KEY) === '1'; } catch (e) { return false; }
   }
   function saveMeetNavCollapsed(v) {
-    try {
-      localStorage.setItem(MEET_NAV_LS_KEY, v ? '1' : '0');
-      localStorage.removeItem(MEET_NAV_LS_LEGACY_KEY);
-    } catch (e) {}
+    try { localStorage.setItem(MEET_NAV_LS_KEY, v ? '1' : '0'); } catch (e) {}
   }
   function applyMeetNavCollapsed() {
     if (!els.meetSidebar) return;
@@ -7155,7 +7167,8 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
     }).length;
   }
   function entryCountUnit(uid) {
-    return currentMeetAthletes().filter(function (a) { return a.unitId === uid; }).length;
+    var u = currentMeetUnits().filter(function (x) { return x.id === uid; })[0] || { id: uid };
+    return currentMeetAthletes().filter(function (a) { return athleteBelongsToUnit(a, u); }).length;
   }
 
   function isEntryTeamEvent(ev) {
@@ -7225,7 +7238,8 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
       var unitIds = entryUnitIdsOfGroup(sel.id);
       list = list.filter(function (a) { return a.groupId === sel.id || unitIds[a.unitId]; });
     } else if (sel.type === 'unit') {
-      list = list.filter(function (a) { return a.unitId === sel.id; });
+      var u = currentMeetUnits().filter(function (x) { return x.id === sel.id; })[0] || { id: sel.id };
+      list = list.filter(function (a) { return athleteBelongsToUnit(a, u); });
     }
     var q = String(state.entryQuery || '').trim().toLowerCase();
     if (q) {
@@ -7276,8 +7290,60 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
     }
     h += '</div><div class="entry-tree-foot">' +
       '<button class="btn small" id="entryAddGroupBtn" type="button">＋ 添加组别</button>' +
-      '<button class="btn small" id="entryAddUnitBtn" type="button">＋ 添加单位</button></div>';
+      '<button class="btn small" id="entryAddUnitBtn" type="button">＋ 添加单位</button>' +
+      '<button class="btn small" id="entryCleanEmptyBtn" type="button">清理空单位</button>' +
+      '<button class="btn small danger-outline" id="entryClearUnitsBtn" type="button">🗑️ 清空所有单位</button></div>';
     return h;
+  }
+
+  function refreshEntryTree() {
+    var aside = document.querySelector ? document.querySelector('.entry-tree') : null;
+    if (aside) aside.innerHTML = renderEntryTree();
+  }
+
+  async function cleanEmptyEntryUnits() {
+    var m = currentMeet();
+    if (!m) { toast('请先选择一项赛事', 'warn'); return; }
+    var all = Array.isArray(m.units) ? m.units.length : 0;
+    var active = activeMeetUnits(m).length;
+    var emptyCount = Math.max(0, all - active);
+    if (!emptyCount) { toast('当前没有需要清理的空单位', 'warn'); return; }
+    if (!window.confirm('⚠️ 确定要清理 ' + emptyCount + ' 个没有运动员的空单位吗？已有报名的单位不会受影响。此操作不可逆！')) return;
+    var ok = await mutateSports(function () {
+      cleanOrphanUnits(m);
+      state.entryTreeSel = { type: 'all', id: '' };
+    }, '已清理 ' + emptyCount + ' 个空单位', { allowShrink: true });
+    if (!ok) return;
+    refreshEntryTree();
+  }
+
+  async function clearAllEntryUnits() {
+    if (!window.confirm('⚠️ 确定要清空所有组别和单位吗？清空后该赛事下的所有运动员报名数据将一并被删除！此操作不可逆！')) return;
+    var m = currentMeet();
+    if (!m) { toast('请先选择一项赛事', 'warn'); return; }
+    var oldSel = state.entryTreeSel, oldCollapsed = state.entryCollapsed;
+    var oldQuery = state.entryQuery, oldPage = state.entryPage, oldSelected = state.athSelected;
+    var ok = await mutateSports(function () {
+      m.groups = [];
+      m.units = [];
+      m.athletes = [];
+      m.teamEntries = [];
+      state.entryTreeSel = { type: 'all', id: '' };
+      state.entryCollapsed = {};
+      state.entryQuery = '';
+      state.entryPage = 1;
+      state.athSelected = [];
+    }, '已清空所有组别、单位与运动员报名数据', { allowShrink: true });
+    if (!ok) {
+      state.entryTreeSel = oldSel;
+      state.entryCollapsed = oldCollapsed;
+      state.entryQuery = oldQuery;
+      state.entryPage = oldPage;
+      state.athSelected = oldSelected;
+      return;
+    }
+    closeEntryExportMenu();
+    renderEntriesPage();
   }
 
   function entryExportMenuItems() {
@@ -7411,6 +7477,8 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
       renderEntriesPage();
       return;
     }
+    if (e.target.closest('#entryCleanEmptyBtn')) { cleanEmptyEntryUnits(); return; }
+    if (e.target.closest('#entryClearUnitsBtn')) { clearAllEntryUnits(); return; }
     if (e.target.closest('#entryAddGroupBtn')) { openEntryNodeModal('group', ''); return; }
     if (e.target.closest('#entryAddUnitBtn')) { openEntryNodeModal('unit', ''); return; }
     if (e.target.closest('#entryAddAthleteBtn')) { openAthleteModal(''); return; }
@@ -7585,11 +7653,13 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
         var u = id ? m.units.filter(function (x) { return x.id === id; })[0] : null;
         if (u) { u.name = name; u.groupId = groupId; }
         else m.units.push({ id: newId(), name: name, groupId: groupId });
+        if (groupId) state.entryCollapsed[groupId] = false; // 新增单位时自动展开所属组别
       }
     }, id ? '已更新' + (type === 'group' ? '组别' : '单位') : '已添加' + (type === 'group' ? '组别' : '单位'));
     if (!ok) return;
     closeModal();
     renderEntriesPage();
+    refreshEntryTree(); // 确保左侧树立即显示新单位/新组别
   }
 
   async function deleteEntryNode(type, id) {
@@ -8259,6 +8329,14 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
       individual.forEach(function (ev) { row.push(entryAthleteHasEvent(a, ev) ? 1 : ''); });
       aoa1.push(row);
     });
+    // 空单位也要能导出空白报名表：保留表头，并预留 5 行供班主任填写
+    if (!athletes.length) {
+      for (var bi = 0; bi < 5; bi++) {
+        var blank = ['', '', ''];
+        individual.forEach(function () { blank.push(''); });
+        aoa1.push(blank);
+      }
+    }
     var ws1 = XLSX.utils.aoa_to_sheet(aoa1);
     styleEntryDataSheet(ws1, aoa1, 3);
     XLSX.utils.book_append_sheet(wb, ws1, '个人项目');
@@ -8325,13 +8403,21 @@ input:focus,select:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:v
       label = '按单位导出';
     } else if (mode === 'groups') {
       buckets = groups.map(function (g) {
-        return { name: g.name, unitIds: Object.keys(entryUnitIdsOfGroup(g.id)), athletes: entryAthletesOfGroup(g) };
+        return {
+          name: g.name,
+          unitIds: units.filter(function (u) { return u.groupId === g.id; }).map(function (u) { return u.id; }),
+          athletes: entryAthletesOfGroup(g)
+        };
       });
       label = '按组别导出';
     } else if (mode === 'group') {
       var g = groups.filter(function (x) { return x.id === sel.id; })[0];
       if (!g) { toast('未找到该组别', 'warn'); return; }
-      buckets = [{ name: g.name, unitIds: Object.keys(entryUnitIdsOfGroup(g.id)), athletes: entryAthletesOfGroup(g) }];
+      buckets = [{
+        name: g.name,
+        unitIds: units.filter(function (u) { return u.groupId === g.id; }).map(function (u) { return u.id; }),
+        athletes: entryAthletesOfGroup(g)
+      }];
       single = true;
     } else {
       return;

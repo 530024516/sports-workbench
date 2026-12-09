@@ -2,7 +2,7 @@
   "app": "体育教师本地全能工作台",
   "version": "1.0.0",
   "createdAt": "2026-11-30T10:47:55.043Z",
-  "updatedAt": "2026-12-01T01:46:43.352Z",
+  "updatedAt": "2026-12-09T02:42:33.099Z",
   "storage": {
     "mode": "File System Access API",
     "note": "数据文件直接写入用户选择的本地文件夹；文件夹句柄保存在 IndexedDB，刷新后自动重连。",
