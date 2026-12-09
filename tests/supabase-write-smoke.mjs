@@ -540,121 +540,111 @@ await test('㉓ 清理指令 + inspect 诊断：都认得这个已退役的键',
   equal(unknown[0].status, 'skipped-unknown', '未知键跳过，不乱删');
 });
 
-/* ==================== pe_students 彻底退役 ==================== */
+/* ==================== students 表彻底退役：后端不再 SELECT / DELETE ==================== */
 
-await test('㉔ 注册已摘除：STORE_SCHEMA / STORE_KEYS 里没有 pe_students，退役映射到 students 整表', () => {
+await test('㉔ 注册已摘除：schema / 键清单 / 退役映射 / 退役表名单里都没有 students', () => {
   equal(STORE_SCHEMA[STUDENTS_KEY], undefined, '云端 schema 不再有这个键');
   assert(!STORE_KEYS.includes(STUDENTS_KEY), '云端键清单不再有这个键');
-  equal(RETIRED_CLOUD_KEYS[STUDENTS_KEY]?.table, 'students', '退役映射仍记得要清哪张表');
-  equal(RETIRED_CLOUD_KEYS[STUDENTS_KEY]?.wholeTable, true, '集合型旧数据要整表清，不是只删一行');
-  assert(RETIRED_TABLES.has('students'), 'students 表列入「绝不 SELECT」名单');
+  equal(RETIRED_CLOUD_KEYS[STUDENTS_KEY], undefined, '退役映射也不保留 students（连 DELETE 都不发）');
+  assert(!RETIRED_TABLES.has('students'), 'students 不在退役表名单里（无需任何清理）');
   assert(STORE_KEYS.includes('pe_fitness_records'), '体测记录仍然正常同步');
   assert(STORE_KEYS.includes('pe_offline_resources_v1'), '离线资源库仍然正常同步');
 });
 
-await test('㉕ readKey 遇到退役键 / 退役表直接返回 null，一个 SELECT 都不发', async () => {
-  const { client, accesses } = makeFakeSupabase({ students: [{ id: 'S1' }] });
-  equal(await readKey(client, STUDENTS_KEY, { table: 'students' }), null, '退役键不许读');
-  equal(await readKey(client, 'some_future_key', { table: 'students' }), null, '哪怕键名换了，退役表也不许读');
-  equal(accesses.filter(item => item.op === 'select').length, 0, '零次 SELECT');
-});
-
-await test('㉖ readAllData 整轮同步绝不查询 students 表（只有一次整表清理 DELETE）', async () => {
+await test('㉕ readAllData 整轮同步对 students 表零请求（不 SELECT、不 DELETE）', async () => {
   const legacy = Array.from({ length: 300 }, (_, i) => ({ id: `S${i}`, data: { id: `S${i}` } }));
   const { client, accesses, rowsOf } = makeFakeSupabase({ students: legacy });
   const result = await readAllData({ client });
   assert(result && result.data, '同步要正常返回');
-  equal(accesses.filter(item => item.op === 'select' && item.table === 'students').length, 0,
-    'students 表零次 SELECT：几百条废数据不再拖慢启动');
-  assert(accesses.some(item => item.op === 'delete' && item.table === 'students'),
-    '下次同步顺手发一次整表 DELETE 清理历史脏数据');
-  equal(rowsOf('students').size, 0, '整表 300 行被物理删光');
+  equal(accesses.filter(item => item.table === 'students').length, 0,
+    'students 表零次 SELECT / DELETE：不会再产生 404 噪音');
+  equal(rowsOf('students').size, 300, '库里历史行原样保留，后端不再碰它');
   assert(!Object.prototype.hasOwnProperty.call(result.data, STUDENTS_KEY),
     '同步结果里不该再出现 pe_students 这一格');
 });
 
-await test('㉗ 老前端 POST pe_students → writeData 直接拒绝（retired/rejected，0 次 upsert）', async () => {
+await test('㉖ 老前端 POST pe_students → 未知键直接拒绝，零次云端请求', async () => {
   const { client, rowsOf, calls, accesses } = makeFakeSupabase({ students: [{ id: 'S1', data: {} }] });
-  const report = await writeData(STUDENTS_KEY, [{ id: 'S9', name: '李四' }], { client });
-  equal(report.status, 'retired', '明确回 retired');
-  equal(report.retired, true, 'retired 标记');
-  equal(report.rejected, true, '明确标记「写入被拒绝」');
-  equal(report.table, 'students', '回包说清拦在哪张表');
-  equal(report.count, 0, '一行都没写');
-  equal(accesses.filter(item => item.op === 'upsert' && item.table === 'students').length, 0, '零次 upsert');
-  equal(rowsOf('students').size, 1, '云端历史行原封不动，交给 purge 统一删');
-  equal(calls.filter(call => call.type === 'insert').length, 0, '也不许 insert');
+  let error = null;
+  try {
+    await writeData(STUDENTS_KEY, [{ id: 'S9', name: '李四' }], { client });
+  } catch (thrown) {
+    error = thrown;
+  }
+  assert(error, '未知键必须抛错，让调用方知道没写进去');
+  assert(/未知的存储键/.test(error.message), '错误信息要点明是未知键');
+  equal(calls.length, 0, '一个 upsert / delete 都不发');
+  equal(accesses.length, 0, '连 select / delete 都没有');
+  equal(rowsOf('students').size, 1, '云端历史行原封不动');
 });
 
-await test('㉘ 旧迁移脚本 { values } 里的 pe_students → 明确回 retired，students 表一根汗毛不动', async () => {
+await test('㉗ 旧迁移脚本 { values } 里的 pe_students → 直接忽略，students 表零请求', async () => {
   const { client, rowsOf, accesses } = makeFakeSupabase({ students: [{ id: 'S1' }] });
   const report = await writeMany({ pe_lesson_plans: [{ id: 'L1' }], [STUDENTS_KEY]: [{ id: 'S2' }] }, { client });
-  const item = report.find(entry => entry.key === STUDENTS_KEY);
-  equal(item?.status, 'retired', '退役键要出现在报告里，而不是无声消失');
-  equal(item?.rejected, true, '写明被拒绝');
-  equal(item?.count, 0, '没写任何行');
-  equal(rowsOf('students').size, 1, '旧名单数据一行都没被写进去');
+  assert(!report.some(entry => entry.key === STUDENTS_KEY), '退役键已不在映射里，不再出现在报告');
+  equal(rowsOf('students').size, 1, '旧名单数据一行都不动');
   equal(rowsOf('lesson_plans').size, 1, '其它键照常迁移');
-  assert(!accesses.some(entry => entry.op === 'upsert' && entry.table === 'students'), 'students 零次 upsert');
+  assert(!accesses.some(entry => entry.table === 'students'), 'students 表零次请求');
 });
 
-await test('㉙ purgeRetiredKeys 把 students 整表几百行物理删光；unit_designs 仍只删指定行', async () => {
+await test('㉘ purgeRetiredKeys 只清 unit_designs，不再碰 students', async () => {
   const legacy = Array.from({ length: 300 }, (_, i) => ({ id: `S${i}`, data: {} }));
   const { client, rowsOf, calls } = makeFakeSupabase({
     students: legacy,
     unit_designs: [{ id: UNIT_KEY, data: hollowUnit() }, { id: 'keep-me', data: fullUnit() }],
   });
   const report = await purgeRetiredKeys(client);
-  const students = report.find(item => item.key === STUDENTS_KEY);
-  equal(students?.status, 'ok', '整表清理成功');
-  equal(students?.wholeTable, true, '标记为整表清理');
-  equal(students?.count, 300, '300 行全删');
-  equal(rowsOf('students').size, 0, 'students 表彻底清空');
-  equal(rowsOf('unit_designs').size, 1, 'unit_designs 只删 id=key 那一行，别的不动');
-  assert(calls.some(call => call.type === 'delete' && call.table === 'students'), '确实发了 DELETE');
+  assert(report.length === 1 && report[0].key === UNIT_KEY, '只有 unit_designs 一个退役键');
+  assert(!report.some(item => item.table === 'students'), '报告里不再有 students');
+  equal(rowsOf('students').size, 300, 'students 表 300 行原样保留');
+  equal(rowsOf('unit_designs').size, 1, 'unit_designs 只删 id=key 那一行');
+  assert(!calls.some(call => call.table === 'students'), '确实没发任何针对 students 的 DELETE');
 });
 
-await test('㉚ 手动 DROP TABLE 之后：清理识别为 dropped，不再当成失败刷告警', async () => {
-  const missing = { code: '42P01', message: 'relation "public.students" does not exist' };
-  const thenable = { then: (onOk, onErr) => Promise.reject(missing).then(onOk, onErr) };
+await test('㉙ 清理失败时 purgeRetiredKeys 回 error（不再引用已删除的 isMissingTableError）', async () => {
+  const failure = { code: 'DATABASE_PGRST205', message: 'Could not find the table public.unit_designs' };
+  const thenable = { then: (onOk, onErr) => Promise.reject(failure).then(onOk, onErr) };
   const client = {
-    from: () => ({ delete: () => ({ neq: () => thenable, eq: () => thenable }) }),
+    from: () => ({ delete: () => ({ eq: () => thenable }) }),
   };
-  const report = await purgeRetiredKeys(client, [STUDENTS_KEY]);
-  equal(report[0].status, 'dropped', '表已不存在，回 dropped 而不是 error');
-  equal(report[0].count, 0, '没有行可删');
+  const report = await purgeRetiredKeys(client);
+  equal(report.length, 1, '只返回一个退役键的结果');
+  equal(report[0].status, 'error', '失败如实回 error，而不是崩溃或误报 dropped');
+  assert(/Could not find/.test(report[0].message), '错误信息原样带回');
 });
 
-await test('㉛ inspect 诊断 + 接口层 POST：都认得 pe_students 已退役', async () => {
+await test('㉚ inspect 诊断不认识 pe_students：未知键、零请求', async () => {
   const { client, accesses } = makeFakeSupabase({ students: [{ id: 'S1' }] });
-  const info = await inspectKey(STUDENTS_KEY, { client });
-  equal(info.retired, true, '诊断明确说它已退役');
-  equal(info.table, 'students', '指向历史表');
-  equal(info.wholeTable, true, '说明它是整表型旧数据');
-  equal(accesses.filter(item => item.op === 'select').length, 0, 'inspect 不查表、更不删行');
+  let error = null;
+  try {
+    await inspectKey(STUDENTS_KEY, { client });
+  } catch (thrown) {
+    error = thrown;
+  }
+  assert(error, '未知键必须抛错');
+  assert(/未知的存储键/.test(error.message), '错误信息要点明未知键');
+  equal(accesses.length, 0, '不查表、更不删行');
+});
 
+await test('㉛ 接口层：inspect / purge 都不再接受 students', async () => {
   process.env.CLOUDBASE_ENV_ID = process.env.CLOUDBASE_ENV_ID || 'test-env';
   process.env.CLOUDBASE_SERVICE_KEY = process.env.CLOUDBASE_SERVICE_KEY || 'test-service-key';
   process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'e2e-admin-secret';
   const { handleDataRequest } = require(path.join(ROOT, 'lib/data-api.js'));
-  const req = {
-    method: 'POST', url: '/api/data',
-    headers: { 'x-admin-password': process.env.ADMIN_PASSWORD },
-    body: { key: STUDENTS_KEY, value: [{ id: 'S9' }] },
-    on() {},
-  };
-  let status = 0;
-  let payload = null;
-  const res = {
-    headersSent: false, writableEnded: false,
-    writeHead(code) { status = code; },
-    end(body) { payload = body ? JSON.parse(body) : null; this.writableEnded = true; },
-  };
-  await handleDataRequest(req, res);
-  equal(status, 200, '老客户端不报错（避免重试风暴）');
-  equal(payload?.report?.[0]?.status, 'retired', '接口层明确回 retired，不谎报 ok');
-  equal(payload?.report?.[0]?.rejected, true, '接口层明确回「写入被拒绝」');
-  equal(payload?.report?.[0]?.count, 0, '绝不能回 count:1');
+  const makeRes = () => ({
+    headersSent: false, writableEnded: false, status: 0, payload: null,
+    writeHead(code) { this.status = code; },
+    end(body) { this.payload = body ? JSON.parse(body) : null; this.writableEnded = true; },
+  });
+  const headers = { 'x-admin-password': process.env.ADMIN_PASSWORD };
+
+  const inspectRes = makeRes();
+  await handleDataRequest({ method: 'GET', url: '/api/data?op=inspect&key=pe_students', headers, on() {} }, inspectRes);
+  equal(inspectRes.status, 400, 'inspect pe_students 返回 400（不再识别这个键）');
+
+  const purgeRes = makeRes();
+  await handleDataRequest({ method: 'POST', url: '/api/data', headers, body: { op: 'purge', scope: 'students' }, on() {} }, purgeRes);
+  equal(purgeRes.status, 400, 'purge students scope 已移除，返回 400');
 });
 
 await test('㉜ 大表分页：4735 行必须全部拉回（Supabase 默认 1000 行上限不再截断）', async () => {
