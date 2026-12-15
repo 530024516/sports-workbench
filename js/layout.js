@@ -10,6 +10,8 @@ const Layout = {
   defaultDisplaySettings: {
     workspaceName: '体育老师工作台',
     teacherName: '体育老师',
+    // {teacherName} 会自动替换成上面的称呼；老数据没有这个字段时回落为原文案
+    welcomeMessage: '欢迎回来，{teacherName}！',
   },
   documentTitleSuffix: '',
   navigation: [
@@ -66,6 +68,8 @@ const Layout = {
           ? saved.workspaceName.trim() : this.defaultDisplaySettings.workspaceName,
         teacherName: typeof saved.teacherName === 'string' && saved.teacherName.trim()
           ? saved.teacherName.trim() : this.defaultDisplaySettings.teacherName,
+        welcomeMessage: typeof saved.welcomeMessage === 'string' && saved.welcomeMessage.trim()
+          ? saved.welcomeMessage.trim() : this.defaultDisplaySettings.welcomeMessage,
       };
     } catch (error) {
       console.error('读取工作台显示设置失败', error);
@@ -106,6 +110,10 @@ const Layout = {
         ).join('')}
       </nav>
       <div class="sidebar-footer">
+        <a class="nav-item nav-root-item settings-entry" data-page="settings" href="settings.html?section=personal"
+           data-tip="设置" title="设置中心">
+          <span class="nav-icon">⚙️</span><span class="nav-text">设置</span>
+        </a>
         <div class="user-mini">
           <div class="avatar">体</div>
           <div class="user-info">
@@ -143,7 +151,7 @@ const Layout = {
         <div class="topbar-right">
           <span class="tag topbar-offline-badge" id="offlineBadge" hidden
                 title="网络不可用：所有数据仍完整保存在本机，联网后自动同步">🌐 离线模式（数据保存在本机）</span>
-          <button class="topbar-btn" type="button" aria-label="工作台显示设置" title="工作台显示设置" onclick="Layout.openDisplaySettings()">⚙️</button>
+          <button class="topbar-btn" type="button" aria-label="设置中心" title="设置中心" onclick="Layout.openSettings()">⚙️</button>
           <button class="topbar-btn admin-topbar-btn" type="button" id="adminToggleBtn"
                   aria-label="管理员登录" title="登录后可新增 / 编辑 / 删除数据"
                   onclick="Auth.toggle()">🔒 管理员登录</button>
@@ -348,17 +356,29 @@ const Layout = {
     });
   },
 
+  /** 把欢迎语里的 {teacherName} 替换成当前称呼 */
+  formatWelcomeMessage(settings = this.getDisplaySettings()) {
+    return String(settings.welcomeMessage || this.defaultDisplaySettings.welcomeMessage)
+      .replace(/\{teacherName\}/g, settings.teacherName);
+  },
+
   applyDisplaySettings(root = document) {
     const settings = this.getDisplaySettings();
     const brand = root.querySelector('.brand-text');
     const teacher = root.querySelector('.sidebar-footer .user-name');
-    const greeting = root.querySelector('#dashboardGreetingName');
+    const greeting = root.querySelector('#dashboardGreeting')
+      || root.querySelector('#dashboardGreetingName');
     if (brand) brand.textContent = settings.workspaceName;
     if (teacher) teacher.textContent = settings.teacherName;
-    if (greeting) greeting.textContent = settings.teacherName;
+    if (greeting) greeting.textContent = this.formatWelcomeMessage(settings);
     if (this.documentTitleSuffix) {
       document.title = `${settings.workspaceName} - ${this.documentTitleSuffix}`;
     }
+  },
+
+  /** 顶栏齿轮：进入可视化设置中心 */
+  openSettings(section = 'personal') {
+    window.location.href = `settings.html?section=${encodeURIComponent(section)}`;
   },
 
   openDisplaySettings() {
@@ -373,6 +393,10 @@ const Layout = {
           <label for="displayTeacherName">老师称呼</label>
           <input id="displayTeacherName" class="form-control" name="teacherName" maxlength="30" required value="${this.escapeHTML(settings.teacherName)}">
         </div>
+        <div class="form-group">
+          <label for="displayWelcomeMessage">首页欢迎语（可用 {teacherName}）</label>
+          <input id="displayWelcomeMessage" class="form-control" name="welcomeMessage" maxlength="80" value="${this.escapeHTML(settings.welcomeMessage)}">
+        </div>
       </form>
     `, `
       <button class="btn btn-ghost" onclick="closeModal(this)">取消</button>
@@ -386,11 +410,15 @@ const Layout = {
     const formData = new FormData(form);
     const workspaceName = String(formData.get('workspaceName') || '').trim();
     const teacherName = String(formData.get('teacherName') || '').trim();
+    const welcomeMessage = String(formData.get('welcomeMessage') || '').trim();
     if (!workspaceName || !teacherName) {
       showToast('请填写工作台名称和老师称呼。', 'error');
       return;
     }
-    const settings = { workspaceName, teacherName };
+    const settings = {
+      workspaceName, teacherName,
+      welcomeMessage: welcomeMessage || this.defaultDisplaySettings.welcomeMessage,
+    };
     try {
       Store.write(this.DISPLAY_SETTINGS_KEY, settings);
     } catch (error) {

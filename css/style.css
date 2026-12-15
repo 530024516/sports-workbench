@@ -3859,3 +3859,178 @@ table.fitness-gradebook-table .fitness-gb-note {
     padding: 0 14px 10px;
   }
 }
+
+/* ==================== 设置中心 ==================== */
+/* 侧边栏底部的【设置】入口：与导航菜单同一套深色风格，绝不能出现白色边框/白底 */
+.sidebar-footer .settings-entry {
+  margin-bottom: 10px;
+  border: none !important;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-on-dark-secondary);
+  text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+
+.sidebar-footer .settings-entry:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-on-dark);
+}
+
+/* 键盘聚焦：柔和的深色主题轮廓，不用纯白粗框 */
+.sidebar-footer .settings-entry:focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.5);
+  outline-offset: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-on-dark);
+}
+
+.sidebar-footer .settings-entry.active {
+  background: var(--bg-sidebar-active);
+  color: var(--text-on-dark);
+  font-weight: 600;
+}
+
+.settings-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.settings-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  background: #fff;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 12px;
+  position: sticky;
+  top: 16px;
+}
+
+.settings-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: var(--text, #1f2937);
+  text-decoration: none;
+  font-size: 14px;
+}
+
+.settings-menu-item:hover { background: var(--primary-100, #eef2ff); }
+.settings-menu-item.active {
+  background: var(--primary, #4f46e5);
+  color: #fff;
+  font-weight: 600;
+}
+.settings-menu-item small {
+  margin-left: auto;
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.settings-panel { min-width: 0; }
+
+.settings-card {
+  background: #fff;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 12px;
+  padding: 24px;
+}
+
+.settings-section-title {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.settings-subtitle {
+  margin: 24px 0 10px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.settings-hint {
+  color: var(--text-secondary, #6b7280);
+  font-size: 13px;
+  line-height: 1.7;
+  margin: 0 0 16px;
+}
+
+.settings-note {
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border-radius: 8px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.settings-note-warn {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
+.settings-card .form-group { margin-bottom: 16px; }
+.settings-card .form-row { gap: 16px; }
+
+.settings-password { display: flex; gap: 8px; align-items: center; }
+.settings-password .form-control { flex: 1; min-width: 0; }
+.settings-password .btn { white-space: nowrap; }
+
+.settings-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  margin: 12px 0;
+  cursor: pointer;
+}
+.settings-checkbox input { width: 16px; height: 16px; }
+
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.settings-result {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #f9fafb;
+  color: var(--text-secondary, #6b7280);
+  font-size: 13px;
+  line-height: 1.6;
+  min-height: 20px;
+}
+.settings-result.ok { background: #ecfdf5; color: #065f46; }
+.settings-result.error { background: #fef2f2; color: #991b1b; }
+
+.settings-advanced {
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+}
+.settings-advanced summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+.settings-advanced summary small { color: var(--text-secondary, #6b7280); font-weight: 400; }
+.settings-advanced .form-group { margin-top: 12px; }
+
+@media (max-width: 900px) {
+  .settings-layout { grid-template-columns: 1fr; }
+  .settings-menu {
+    position: static;
+    flex-direction: row;
+    overflow-x: auto;
+  }
+  .settings-menu-item { flex: 0 0 auto; }
+}

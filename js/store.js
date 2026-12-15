@@ -51,6 +51,10 @@ const STORE_KEYS = [
   'pe_week_mode',
   'pe_workbench_display_settings_v1',
   'sportsMeetTitle',
+  // 🔒 设置中心的三组配置：只在本机浏览器保存，永不进入 CLOUD_KEYS
+  'pe_ai_settings_v1',
+  'pe_db_settings_v1',
+  'pe_github_settings_v1',
 ];
 
 /**
@@ -82,7 +86,13 @@ const UNIT_DESIGN_KEY = 'pe_big_unit_design_v1';
  *    _hardClearLocalStorage() 仍会清掉它、所有 STORE_KEYS.includes(key) 校验仍通过。
  *    真正参与云端同步的键用下面的 CLOUD_KEYS。
  */
-const LOCAL_ONLY_KEYS = [UNIT_DESIGN_KEY];
+const LOCAL_ONLY_KEYS = [
+  UNIT_DESIGN_KEY,
+  // 🔒 设置中心：AI Key / CloudBase 密钥 / GitHub PAT 绝不上云，也不随备份导出
+  'pe_ai_settings_v1',
+  'pe_db_settings_v1',
+  'pe_github_settings_v1',
+];
 const CLOUD_KEYS = STORE_KEYS.filter(key => !LOCAL_ONLY_KEYS.includes(key));
 
 /**

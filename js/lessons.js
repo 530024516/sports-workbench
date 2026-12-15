@@ -916,7 +916,10 @@ async function streamLessonMarkdown(payload, onUpdate) {
         ...(typeof Auth !== 'undefined' && Auth.getPassword()
           ? { 'X-Admin-Password': Auth.getPassword() } : {}),
       },
-      body: JSON.stringify({ type: 'lesson', ...payload }),
+      /* 老页面 / 测试沙箱没加载 AIConfig 时退回原请求体，保证向后兼容 */
+      body: JSON.stringify(typeof AIConfig !== 'undefined'
+        ? AIConfig.buildRequestBody('lesson', payload)
+        : { type: 'lesson', ...payload }),
       signal: controller?.signal,
     });
   } catch (error) {

@@ -292,7 +292,10 @@ async function requestFitnessPlan(payload) {
         ...(typeof Auth !== 'undefined' && Auth.getPassword()
           ? { 'X-Admin-Password': Auth.getPassword() } : {}),
       },
-      body: JSON.stringify({ type: 'fitness', ...payload }),
+      /* 老页面 / 测试沙箱没加载 AIConfig 时退回原请求体，保证向后兼容 */
+      body: JSON.stringify(typeof AIConfig !== 'undefined'
+        ? AIConfig.buildRequestBody('fitness', payload)
+        : { type: 'fitness', ...payload }),
       signal: controller ? controller.signal : undefined,
     });
   } catch (error) {

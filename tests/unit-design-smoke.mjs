@@ -2318,11 +2318,18 @@ await test('㊿k 真实接口闭环保护：推理模型必须压低思考量，
   equal(body.max_tokens, UNIT_STAGE_MAX_TOKENS.lesson_single, 'token 预算要跟阶段配置一致');
   equal(body.model, 'glm-5.3-flashx', 'model 要来自生产配置');
 
-  // 关掉开关时不带该字段（兼容非推理模型）
+  // 环境变量仍作兜底；设置中心的模型 / 温度 / 推理强度优先级更高
   const coreSource = fs.readFileSync(path.join(ROOT, 'lib/ai-core.js'), 'utf8');
   assert(/AI_REASONING_EFFORT\s*=\s*String\(process\.env\.AI_REASONING_EFFORT \|\| 'low'\)/.test(coreSource),
     '推理强度要可用环境变量覆盖（AI_REASONING_EFFORT=none 可完全关闭）');
-  assert(/reasoning_effort: AI_REASONING_EFFORT/.test(coreSource), '参数要真的写进上游请求体');
+  assert(/reasoning_effort: effort/.test(coreSource), '参数要真的写进上游请求体');
+  const overridden = JSON.parse(buildUpstreamRequestBody(
+    { apiUrl: 'https://example.com', apiKey: 'x', model: 'deepseek-chat', temperature: 0.2, reasoningEffort: 'none' },
+    built,
+  ));
+  equal(overridden.reasoning_effort, undefined, '设置中心选择 none 时不再携带该字段');
+  equal(overridden.temperature, 0.2, 'temperature 来自设置中心');
+  equal(overridden.model, 'deepseek-chat', 'model 来自设置中心');
 });
 
 await test('㊿l 空壳保存绝不推云端：选题变更时 unit_designs 不会被洗空', async () => {

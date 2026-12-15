@@ -85,7 +85,7 @@ content.innerHTML = `
     <div style="display:flex;align-items:center;gap:16px;">
       <div style="font-size:48px;">🏃</div>
       <div>
-        <h1 style="font-size:26px;font-weight:800;">欢迎回来，<span id="dashboardGreetingName">${escapeHtml(Layout.getDisplaySettings().teacherName)}</span>！</h1>
+        <h1 id="dashboardGreeting" style="font-size:26px;font-weight:800;">${escapeHtml(Layout.formatWelcomeMessage())}</h1>
         <p style="color:var(--text-secondary);font-size:14px;margin-top:4px;">
           今天有 <strong id="statTodayLessons" style="color:var(--primary);">${Object.keys(scheduleData).filter(k => k.startsWith(currentWeekMode + '::' + todayDayName + '::')).length}</strong> 节课，
           待办事项 <strong id="statPendingTodos" style="color:var(--primary);">${todos.filter(t => !t.done).length}</strong> 项待处理

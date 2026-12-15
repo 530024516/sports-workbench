@@ -1439,21 +1439,35 @@ async function requestUnitStage(stage, selection, context = null, extra = {}, op
         ...(typeof Auth !== 'undefined' && Auth.getPassword()
           ? { 'X-Admin-Password': Auth.getPassword() } : {}),
       },
-      body: JSON.stringify({
-        type: 'unit',
-        stage,
-        category: selection.categoryLabel,
-        item: selection.itemLabel,
-        level: selection.levelLabel,
-        topic: selection.topic,
-        topicPending: isUnitTopicPending(selection.topic),
-        // 让后端按「细项 + 水平」拿到具体教学内容清单，18 课时才有抓手
-        itemId: selection.itemId,
-        levelId: selection.levelId,
-        topicList: unitSelectionTopicList(),
-        ...(context ? { context } : {}),
-        ...extra,
-      }),
+      /* 老页面 / 测试沙箱没加载 AIConfig 时退回原请求体，保证向后兼容 */
+      body: JSON.stringify(typeof AIConfig !== 'undefined'
+        ? AIConfig.buildRequestBody('unit', {
+          stage,
+          category: selection.categoryLabel,
+          item: selection.itemLabel,
+          level: selection.levelLabel,
+          topic: selection.topic,
+          topicPending: isUnitTopicPending(selection.topic),
+          // 让后端按「细项 + 水平」拿到具体教学内容清单，18 课时才有抓手
+          itemId: selection.itemId,
+          levelId: selection.levelId,
+          topicList: unitSelectionTopicList(),
+          ...(context ? { context } : {}),
+          ...extra,
+        })
+        : {
+          type: 'unit', stage,
+          category: selection.categoryLabel,
+          item: selection.itemLabel,
+          level: selection.levelLabel,
+          topic: selection.topic,
+          topicPending: isUnitTopicPending(selection.topic),
+          itemId: selection.itemId,
+          levelId: selection.levelId,
+          topicList: unitSelectionTopicList(),
+          ...(context ? { context } : {}),
+          ...extra,
+        }),
     });
   } catch {
     throw new Error('无法连接本地 AI 服务，请确认已运行 node server.js。');
