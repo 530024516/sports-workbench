@@ -65,12 +65,18 @@ await test('② 损坏数据读取不崩溃，自动归一化', () => {
   equal(state.weeks.length, 0, 'null 回退空数组');
 });
 
-await test('③ 存储键加入 LOCAL_ONLY_KEYS，永不进入 CLOUD_KEYS', () => {
-  const block = STORE_SOURCE.match(/const LOCAL_ONLY_KEYS = \[[\s\S]*?\];/);
-  assert(block, '找到 LOCAL_ONLY_KEYS 定义');
-  assert(/pe_team_training_v1/.test(block[0]), '训练档案键必须在仅本地白名单');
-  const cloud = STORE_SOURCE.match(/const CLOUD_KEYS = STORE_KEYS\.filter\(key => !LOCAL_ONLY_KEYS\.includes\(key\)\);/);
-  assert(cloud, 'CLOUD_KEYS 必须由 LOCAL_ONLY_KEYS 过滤');
+await test('③ 训练档案键进入 CLOUD_KEYS，映射到 app_settings 单例', () => {
+  const localBlock = STORE_SOURCE.match(/const LOCAL_ONLY_KEYS = \[[\s\S]*?\];/);
+  assert(localBlock, '找到 LOCAL_ONLY_KEYS 定义');
+  assert(!/pe_team_training_v1/.test(localBlock[0]), '训练档案键不能留在仅本地白名单');
+  const keysBlock = STORE_SOURCE.match(/const STORE_KEYS = \[[\s\S]*?\n\];/);
+  assert(keysBlock && /pe_team_training_v1/.test(keysBlock[0]), '训练档案键要在 STORE_KEYS 中');
+  assert(/const CLOUD_KEYS = STORE_KEYS\.filter\(key => !LOCAL_ONLY_KEYS\.includes\(key\)\);/.test(STORE_SOURCE),
+    'CLOUD_KEYS 由 LOCAL_ONLY_KEYS 过滤');
+  const schema = require(path.join(ROOT, 'lib/store-schema.js'));
+  equal(schema.STORE_SCHEMA.pe_team_training_v1?.table, 'app_settings', '映射到 app_settings 表');
+  equal(schema.STORE_SCHEMA.pe_team_training_v1?.singleton, true, '使用 singleton 方式');
+  assert(schema.STORE_KEYS.includes('pe_team_training_v1'), '服务端同步键清单包含训练档案');
 });
 
 await test('④ 课时计划：保存、复制到指定日期、复制上周同日', () => {
@@ -328,6 +334,60 @@ await test('⑳ 自然语言段落按关键词拆分，拆不出时整段留在�
   assert(unparsable[0].name.includes('自由练习'), '整段保留在动作列');
   const html = TeamTraining.buildLessonHTML({ technique: unparsable });
   assert(!html.includes('按教练安排') && !html.includes('教师示范后'), '导出不填假默认值');
+});
+
+await test('㉑ 模块只经 Store 读写，页面已引入 store.js 并监听云端同步', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'js/team-training.js'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT, 'team-training.html'), 'utf8');
+  assert(!/localStorage\.(getItem|setItem|removeItem)/.test(source), '禁止任何直接 localStorage 读写');
+  assert(/Store\.read\(this\.STORAGE_KEY/.test(source), '读取必须走 Store.read');
+  assert(/Store\.write\(this\.STORAGE_KEY/.test(source), '写入必须走 Store.write');
+  assert(/Store\.writeCritical\(this\.STORAGE_KEY/.test(source), '重要操作必须走 Store.writeCritical');
+  assert(/Store\.onReady\(/.test(source), '初始化必须经 Store.onReady');
+  assert(/addEventListener\('store:sync'/.test(source), '必须监听 store:sync');
+  assert(/addEventListener\('store:recovered'/.test(source), '必须监听 store:recovered');
+  assert(/js\/store\.js/.test(html), 'team-training.html 必须引入 store.js');
+});
+
+await test('㉒ save / saveCritical 分别调用 Store.write 与 Store.writeCritical', async () => {
+  const previousStore = global.Store;
+  const calls = [];
+  global.Store = {
+    read: key => (key in memory ? memory[key] : null),
+    write: (key, value) => {
+      calls.push(['write', key]);
+      memory[key] = JSON.parse(JSON.stringify(value));
+      return value;
+    },
+    writeCritical: async (key, value) => {
+      calls.push(['critical', key]);
+      memory[key] = JSON.parse(JSON.stringify(value));
+      return { ok: true, localSaved: true };
+    },
+  };
+  try {
+    fresh();
+    TeamTraining.state.players.push(TeamTraining.normalizePlayer({ name: '云端同步测试队员' }));
+    equal(TeamTraining.save(), true, '普通保存成功');
+    const outcome = await TeamTraining.saveCritical();
+    equal(outcome.ok, true, '强一致保存成功');
+    assert(calls.some(([kind, key]) => kind === 'write' && key === TeamTraining.STORAGE_KEY), '普通保存走 Store.write');
+    assert(calls.some(([kind, key]) => kind === 'critical' && key === TeamTraining.STORAGE_KEY), '强一致保存走 Store.writeCritical');
+    equal(TeamTraining.load().players[0].name, '云端同步测试队员', 'Store 里能读回刚保存的队员');
+  } finally {
+    global.Store = previousStore;
+  }
+});
+
+await test('㉓ 归档数量受上限约束，避免云端单例无限膨胀', () => {
+  const archives = Array.from({ length: 60 }, (_, index) => ({ id: `A${index}`, title: `归档${index}` }));
+  const state = TeamTraining.normalize({ archives });
+  equal(state.archives.length, TeamTraining.MAX_ARCHIVES, '加载时裁剪到上限');
+  equal(state.archives[0].title, '归档0', '保留最新的归档在前');
+  fresh();
+  TeamTraining.state.archives = archives;
+  TeamTraining.trimArchives();
+  equal(TeamTraining.state.archives.length, TeamTraining.MAX_ARCHIVES, '新建归档后裁剪到上限');
 });
 
 const failed = results.filter(item => !item.ok);

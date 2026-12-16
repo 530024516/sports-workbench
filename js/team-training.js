@@ -1,13 +1,18 @@
 /**
- * 校队训练计划（小学排球校队 · 纯本地模块）
+ * 校队训练计划（小学排球校队 · 云端同步模块）
  *
- * 数据只保存在 localStorage 的 pe_team_training_v1（Store 的 LOCAL_ONLY_KEYS），
- * 不调用任何云端接口；AI 生成沿用 AIConfig + /api/ai 无状态代理。
+ * 所有数据统一经 Store.read/write('pe_team_training_v1') 读写：
+ *   · 本地：Store 镜像到 localStorage；
+ *   · 云端：服务端把整份档案作为 singleton 写进 app_settings（id = pe_team_training_v1）。
+ * 页面通过 Store.onReady + store:sync / store:recovered 跟随云端刷新，实现跨设备使用。
+ * AI 生成沿用 AIConfig + /api/ai 无状态代理。
  */
 'use strict';
 
 const TeamTraining = {
   STORAGE_KEY: 'pe_team_training_v1',
+  /** 归档上限：只保留最近若干份快照，避免整份档案越同步越大（更老的请先导出 JSON） */
+  MAX_ARCHIVES: 40,
   SECTIONS: [
     { id: 'lesson', label: '课时 / 日计划', icon: '📅' },
     { id: 'week', label: '周训练计划', icon: '🗓️' },
@@ -99,7 +104,8 @@ const TeamTraining = {
         archived: Boolean(item?.archived),
       })),
       players: this.arr(raw.players).map(item => this.normalizePlayer(item)),
-      archives: this.arr(raw.archives).map(item => ({
+      // 归档按「最新在前」保存，只同步最近 MAX_ARCHIVES 份，避免整份档案无限膨胀
+      archives: this.arr(raw.archives).slice(0, this.MAX_ARCHIVES).map(item => ({
         id: String(item?.id || this.uid('AR')),
         type: String(item?.type || 'week'),
         title: String(item?.title || '未命名归档'),
@@ -237,35 +243,106 @@ const TeamTraining = {
 
   /* ============================ 数据读写 ============================ */
 
+  /** 只经 Store 读取：本地镜像由 Store 维护，模块绝不直接碰 localStorage */
   load() {
+    if (typeof Store === 'undefined' || !Store || typeof Store.read !== 'function') {
+      console.warn('[校队训练] Store 未加载，暂时使用空档案（不会直接读 localStorage）');
+      return this.defaults();
+    }
     try {
-      let raw = null;
-      if (typeof Store !== 'undefined' && Store && typeof Store.read === 'function') {
-        raw = Store.read(this.STORAGE_KEY, null);
-      } else if (typeof localStorage !== 'undefined') {
-        const text = localStorage.getItem(this.STORAGE_KEY);
-        raw = text ? JSON.parse(text) : null;
-      }
-      return this.normalize(raw);
+      return this.normalize(Store.read(this.STORAGE_KEY, null));
     } catch (error) {
-      console.warn('[校队训练] 读取本地数据失败，已使用空档案：', error);
+      console.error('[校队训练] 读取训练档案失败，已使用空档案：', error);
+      this.logDataError('GET', error);
       return this.defaults();
     }
   },
 
+  /** 立即写入 Store：Store 负责本地镜像 + 异步推送 /api/data 云端同步 */
   save() {
     try {
-      if (typeof Store !== 'undefined' && Store && typeof Store.write === 'function') {
-        Store.write(this.STORAGE_KEY, this.state);
-      } else if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(this.STORAGE_KEY, JSON.stringify(this.state));
+      if (typeof Store === 'undefined' || !Store || typeof Store.write !== 'function') {
+        throw new Error('Store 未加载，无法保存训练档案');
       }
+      Store.write(this.STORAGE_KEY, this.state);
       return true;
     } catch (error) {
-      console.error('[校队训练] 保存失败：', error);
-      if (typeof showToast === 'function') showToast('本地保存失败，请检查浏览器存储空间。', 'error');
+      console.error('[校队训练] 保存训练档案失败：', error);
+      this.logDataError('POST', error);
+      if (typeof showToast === 'function') showToast('保存失败，数据仍保留在本机，请检查控制台。', 'error');
       return false;
     }
+  },
+
+  /** 重要操作（导入 / 恢复归档）：等待云端确认后再提示成功 */
+  async saveCritical() {
+    try {
+      if (typeof Store === 'undefined' || !Store || typeof Store.writeCritical !== 'function') {
+        return { ok: this.save(), localSaved: true };
+      }
+      const result = await Store.writeCritical(this.STORAGE_KEY, this.state, { label: '校队训练计划' });
+      if (!result?.ok) {
+        console.error('[校队训练] /api/data 云端确认失败：', result?.error || '未知错误');
+        this.logDataError('POST', result?.error);
+        if (typeof showToast === 'function') showToast('已保存到本机，云端同步稍后自动重试。', 'error');
+      }
+      return result || { ok: false };
+    } catch (error) {
+      console.error('[校队训练] 强一致保存失败：', error);
+      this.logDataError('POST', error);
+      return { ok: false, error: error?.message || String(error) };
+    }
+  },
+
+  /** 出错时打印可定位的 /api/data 上下文（不含任何密钥） */
+  logDataError(method, error) {
+    const detail = {
+      method, url: '/api/data', key: this.STORAGE_KEY,
+      message: error?.message || String(error || ''),
+      status: error?.status,
+      response: error?.detail || error?.response || null,
+      lastSyncReport: typeof Store !== 'undefined' ? Store._lastSyncReport : null,
+      lastError: typeof Store !== 'undefined' ? Store.lastError?.message || null : null,
+    };
+    console.error('[校队训练] /api/data 调用失败（完整上下文）：', detail);
+  },
+
+  /* ============================ 云端同步 ============================ */
+
+  /**
+   * Store.onReady 首次就绪执行一次，后续每次 store:sync 带回变更再执行一次；
+   * 额外监听 store:sync / store:recovered，保证云端拉回新数据后立即重绘。
+   */
+  bindStoreSync() {
+    if (typeof this._unbindStoreSync === 'function') this._unbindStoreSync();
+    if (typeof window === 'undefined') return;
+
+    const refresh = event => {
+      const changed = event?.detail?.changed;
+      if (Array.isArray(changed) && changed.length && !changed.includes(this.STORAGE_KEY)) return;
+      if (this._generationActive) return;   // AI 流式生成中不被云端快照打断
+      const before = JSON.stringify(this.state);
+      const next = this.load();
+      if (JSON.stringify(next) === before) return;
+      this.state = next;
+      this.render();
+      console.log('[校队训练] 已按云端同步刷新训练档案');
+    };
+    const onSync = event => refresh(event);
+    const onRecovered = event => {
+      refresh(event);
+      if (typeof showToast === 'function') showToast('已从云端恢复校队训练数据。');
+    };
+    window.addEventListener('store:sync', onSync);
+    window.addEventListener('store:recovered', onRecovered);
+    const disposeReady = (typeof Store !== 'undefined' && typeof Store.onReady === 'function')
+      ? Store.onReady(() => refresh({ detail: { changed: [this.STORAGE_KEY], reason: 'onReady' } }))
+      : null;
+    this._unbindStoreSync = () => {
+      window.removeEventListener('store:sync', onSync);
+      window.removeEventListener('store:recovered', onRecovered);
+      if (typeof disposeReady === 'function') disposeReady();
+    };
   },
 
   /* ============================ 页面骨架 ============================ */
@@ -281,6 +358,7 @@ const TeamTraining = {
       this.section = 'lesson';
     }
     this.render();
+    this.bindStoreSync();
   },
 
   render() {
@@ -1230,6 +1308,12 @@ const TeamTraining = {
     return null;
   },
 
+  trimArchives() {
+    if (Array.isArray(this.state?.archives) && this.state.archives.length > this.MAX_ARCHIVES) {
+      this.state.archives = this.state.archives.slice(0, this.MAX_ARCHIVES);
+    }
+  },
+
   createArchive(type) {
     const data = this.archiveSnapshot(type);
     if (!data) { if (typeof showToast === 'function') showToast('当前没有可归档的内容。', 'error'); return; }
@@ -1237,6 +1321,7 @@ const TeamTraining = {
       id: this.uid('AR'), type, title: data.title, period: data.period,
       createdAt: new Date().toISOString(), snapshot: this.clone(data.snapshot),
     });
+    this.trimArchives();
     this.save();
     this.render();
     if (typeof showToast === 'function') showToast('归档已创建（快照不会随当前计划改变）。');
@@ -1251,6 +1336,7 @@ const TeamTraining = {
         period: `${term.startDate} ~ ${term.endDate}`, createdAt: new Date().toISOString(),
         snapshot: { modules: { terms: [this.clone(term)] } },
       });
+      this.trimArchives();
       this.save();
       this.render();
       if (typeof showToast === 'function') showToast('学期计划已归档。');
@@ -1270,7 +1356,7 @@ const TeamTraining = {
           <button class="btn btn-secondary" onclick="TeamTraining.archivePersonal()">归档个人训练记录</button>
           <button class="btn btn-ghost" onclick="TeamTraining.exportAllArchives()">导出全部归档</button>
         </div>
-        <p class="tt-hint">归档是独立快照，后续修改当前计划不会影响历史归档。恢复时只覆盖对应模块，不动其它数据。</p>
+        <p class="tt-hint">归档是独立快照，后续修改当前计划不会影响历史归档。恢复时只覆盖对应模块，不动其它数据。跨设备同步最多保留最近 ${this.MAX_ARCHIVES} 份归档，更早的请先导出 JSON。</p>
         ${archives.length ? `<div class="tt-table-wrap"><table class="tt-table">
           <thead><tr><th>标题</th><th>类型</th><th>周期</th><th>归档时间</th><th>操作</th></tr></thead>
           <tbody>${archives.map(item => `<tr>
@@ -1297,7 +1383,7 @@ const TeamTraining = {
     if (typeof showModal === 'function') showModal(archive.title, html, '<button class="btn btn-secondary" onclick="closeModal(this)">关闭</button>');
   },
 
-  restoreArchive(id) {
+  async restoreArchive(id) {
     const archive = this.state.archives.find(item => item.id === id);
     if (!archive) return;
     if (!window.confirm('恢复归档会覆盖当前对应模块的数据，确定继续吗？')) return;
@@ -1310,9 +1396,9 @@ const TeamTraining = {
         else this.state[key].push(this.clone(item));
       });
     });
-    this.save();
+    await this.saveCritical();
     this.render();
-    if (typeof showToast === 'function') showToast('归档已恢复，其它模块未改动。');
+    if (typeof showToast === 'function') showToast('归档已恢复并已提交云端同步，其它模块未改动。');
   },
 
   deleteArchive(id) {
@@ -1905,6 +1991,7 @@ td { background: #fff; }
     const result = document.getElementById('ttAIResult');
     if (button) { button.disabled = true; button.textContent = '生成中…'; }
     if (result) { result.className = 'tt-result'; result.textContent = '正在生成，请稍候（流式输出）…'; }
+    this._generationActive = true;
     try {
       const prompt = this.buildAIPrompt(type, { playerId: this.value('ttAIPlayer') });
       const response = await fetch('/api/ai', {
@@ -1931,6 +2018,7 @@ td { background: #fff; }
     } catch (error) {
       if (result) { result.className = 'tt-result error'; result.textContent = `生成失败：${error?.message || error}`; }
     } finally {
+      this._generationActive = false;
       if (button) { button.disabled = false; button.textContent = '生成训练计划'; }
     }
   },
@@ -2142,9 +2230,9 @@ td { background: #fff; }
       if (!window.confirm('导入会覆盖当前训练档案，确定继续吗？')) return;
       if (!window.confirm('再次确认：当前课时、周计划、学期计划、队员与归档都会被替换。')) return;
       this.state = this.normalize(data);
-      this.save();
+      await this.saveCritical();
       this.render();
-      if (typeof showToast === 'function') showToast('训练档案已导入并恢复。');
+      if (typeof showToast === 'function') showToast('训练档案已导入并开始云端同步。');
     } catch (error) {
       if (typeof showToast === 'function') showToast(`导入失败：${error?.message || error}`, 'error');
     } finally {

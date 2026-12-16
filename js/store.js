@@ -51,12 +51,12 @@ const STORE_KEYS = [
   'pe_week_mode',
   'pe_workbench_display_settings_v1',
   'sportsMeetTitle',
+  // 🏐 校队训练计划：整份档案作为单例同步到云端 app_settings（跨设备使用）
+  'pe_team_training_v1',
   // 🔒 设置中心的三组配置：只在本机浏览器保存，永不进入 CLOUD_KEYS
   'pe_ai_settings_v1',
   'pe_db_settings_v1',
   'pe_github_settings_v1',
-  // 🏐 校队训练计划：本模块全部数据只存本机，不走云端
-  'pe_team_training_v1',
 ];
 
 /**
@@ -94,8 +94,6 @@ const LOCAL_ONLY_KEYS = [
   'pe_ai_settings_v1',
   'pe_db_settings_v1',
   'pe_github_settings_v1',
-  // 🏐 校队训练计划：整份档案只存本机，不被云端同步覆盖
-  'pe_team_training_v1',
 ];
 const CLOUD_KEYS = STORE_KEYS.filter(key => !LOCAL_ONLY_KEYS.includes(key));
 

@@ -2,7 +2,7 @@
  * 设置中心：个人信息 / AI 设置 / 数据与备份 / 数据库连接 / GitHub 备份 / 关于
  *
  * 🔒 安全约定：
- *   · AI Key、CloudBase Key、GitHub PAT 只存在本机浏览器（Store 的 LOCAL_ONLY_KEYS），
+ *   · AI Key、数据库 Key（Supabase / CloudBase）、GitHub PAT 只存在本机浏览器（Store 的 LOCAL_ONLY_KEYS），
  *     不会写进云端数据库，也不会出现在导出的备份文件里。
  *   · 管理员相关面板只有 Auth.isAdmin() 为真时才显示操作控件。
  */
@@ -84,6 +84,7 @@ const Settings = {
         <div class="settings-panel" id="settingsPanel">${this.renderSection()}</div>
       </div>
     `;
+    if (this.section === 'database') this.applyDbTypeFields();
   },
 
   switchSection(event, id) {
@@ -350,11 +351,21 @@ const Settings = {
   },
 
   dbHeader() {
-    const config = this.safeRead(this.DB_KEY, {});
-    const envId = String(config.envId || '').trim();
-    const key = String(config.serviceKey || config.publishableKey || '').trim();
-    if (!envId || !key) return {};
-    return { 'X-DB-Config': this.encodeBase64(JSON.stringify({ envId, serviceKey: config.serviceKey || '', publishableKey: config.publishableKey || '' })) };
+    const config = this.dbConfig();
+    const payload = config.dbType === 'cloudbase'
+      ? {
+        dbType: 'cloudbase', envId: config.envId,
+        serviceKey: config.cloudServiceKey, publishableKey: config.publishableKey,
+      }
+      : {
+        dbType: 'supabase', url: config.url,
+        anonKey: config.anonKey, serviceKey: config.serviceKey,
+      };
+    const complete = config.dbType === 'cloudbase'
+      ? Boolean(config.envId && (config.cloudServiceKey || config.publishableKey))
+      : Boolean(config.url && (config.anonKey || config.serviceKey));
+    if (!complete) return {};
+    return { 'X-DB-Config': this.encodeBase64(JSON.stringify(payload)) };
   },
 
   encodeBase64(text) {
@@ -461,9 +472,19 @@ const Settings = {
 
   dbConfig() {
     const config = this.safeRead(this.DB_KEY, {});
+    const storedType = String(config.dbType || config.type || '').trim().toLowerCase();
+    const legacyCloud = !storedType && Boolean(config.envId);
+    const dbType = storedType === 'cloudbase' || storedType === 'supabase'
+      ? storedType
+      : (legacyCloud ? 'cloudbase' : 'supabase');
     return {
-      envId: String(config.envId || '').trim(),
+      dbType,
+      url: String(config.url || config.projectUrl || '').trim(),
+      anonKey: String(config.anonKey || '').trim(),
       serviceKey: String(config.serviceKey || '').trim(),
+      envId: String(config.envId || '').trim(),
+      // 旧版 CloudBase 配置只有一个 serviceKey，按类型归位，避免和 Supabase service_role 串味
+      cloudServiceKey: String(config.cloudServiceKey || (legacyCloud ? config.serviceKey || '' : '')).trim(),
       publishableKey: String(config.publishableKey || '').trim(),
     };
   },
@@ -473,26 +494,57 @@ const Settings = {
       return `<div class="settings-card"><h2 class="settings-section-title">🗄️ 数据库连接</h2>${this.adminNotice('数据库连接配置')}</div>`;
     }
     const config = this.dbConfig();
+    const isSupabase = config.dbType === 'supabase';
     return `
       <div class="settings-card">
         <h2 class="settings-section-title">🗄️ 数据库连接</h2>
-        <div class="settings-note">🔒 Env ID 与 Key 只保存在本机浏览器，<strong>不会上传到云端、不会写入日志</strong>。留空则使用服务端环境变量配置。</div>
+        <div class="settings-note">🔒 Project URL / Anon Key / Env ID 与 Key 只保存在本机浏览器，<strong>不会上传到云端、不会写入日志</strong>。留空则回退到服务端环境变量配置。</div>
         <div class="form-group">
-          <label for="dbEnvId">CloudBase Env ID</label>
-          <input id="dbEnvId" class="form-control" placeholder="例如 xxx-1gabcdef" value="${this.escapeHTML(config.envId)}">
+          <label for="dbType">数据库类型</label>
+          <select id="dbType" class="form-control" onchange="Settings.applyDbTypeFields()">
+            <option value="supabase"${isSupabase ? ' selected' : ''}>Supabase（推荐）</option>
+            <option value="cloudbase"${isSupabase ? '' : ' selected'}>腾讯云 CloudBase（兼容保留）</option>
+          </select>
+          <small class="settings-hint">优先使用本机配置；留空时回退服务端 SUPABASE_URL / SUPABASE_ANON_KEY。</small>
         </div>
-        <div class="form-group">
-          <label for="dbServiceKey">Service Key（优先）</label>
-          <div class="settings-password">
-            <input id="dbServiceKey" class="form-control" type="password" autocomplete="off" value="${this.escapeHTML(config.serviceKey)}">
-            <button class="btn btn-ghost" type="button" onclick="Settings.togglePassword('dbServiceKey', this)">显示</button>
+        <div id="dbFieldsSupabase" style="display:${isSupabase ? 'block' : 'none'}">
+          <div class="form-group">
+            <label for="dbUrl">Supabase Project URL</label>
+            <input id="dbUrl" class="form-control" placeholder="https://xxxx.supabase.co" value="${this.escapeHTML(config.url)}">
+          </div>
+          <div class="form-group">
+            <label for="dbAnonKey">Anon Key（public）</label>
+            <div class="settings-password">
+              <input id="dbAnonKey" class="form-control" type="password" autocomplete="off" placeholder="eyJ…" value="${this.escapeHTML(config.anonKey)}">
+              <button class="btn btn-ghost" type="button" onclick="Settings.togglePassword('dbAnonKey', this)">显示</button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="dbServiceKey">Service Role Key（可选，绕过 RLS，仅管理员可见）</label>
+            <div class="settings-password">
+              <input id="dbServiceKey" class="form-control" type="password" autocomplete="off" value="${this.escapeHTML(config.serviceKey)}">
+              <button class="btn btn-ghost" type="button" onclick="Settings.togglePassword('dbServiceKey', this)">显示</button>
+            </div>
           </div>
         </div>
-        <div class="form-group">
-          <label for="dbPublishableKey">Publishable Key（兜底）</label>
-          <div class="settings-password">
-            <input id="dbPublishableKey" class="form-control" type="password" autocomplete="off" value="${this.escapeHTML(config.publishableKey)}">
-            <button class="btn btn-ghost" type="button" onclick="Settings.togglePassword('dbPublishableKey', this)">显示</button>
+        <div id="dbFieldsCloudbase" style="display:${isSupabase ? 'none' : 'block'}">
+          <div class="form-group">
+            <label for="dbEnvId">CloudBase Env ID</label>
+            <input id="dbEnvId" class="form-control" placeholder="例如 xxx-1gabcdef" value="${this.escapeHTML(config.envId)}">
+          </div>
+          <div class="form-group">
+            <label for="dbCloudServiceKey">Service Key（优先）</label>
+            <div class="settings-password">
+              <input id="dbCloudServiceKey" class="form-control" type="password" autocomplete="off" value="${this.escapeHTML(config.cloudServiceKey)}">
+              <button class="btn btn-ghost" type="button" onclick="Settings.togglePassword('dbCloudServiceKey', this)">显示</button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="dbPublishableKey">Publishable Key（兜底）</label>
+            <div class="settings-password">
+              <input id="dbPublishableKey" class="form-control" type="password" autocomplete="off" value="${this.escapeHTML(config.publishableKey)}">
+              <button class="btn btn-ghost" type="button" onclick="Settings.togglePassword('dbPublishableKey', this)">显示</button>
+            </div>
           </div>
         </div>
         <div class="settings-actions">
@@ -505,11 +557,25 @@ const Settings = {
     `;
   },
 
+  applyDbTypeFields() {
+    const select = document.getElementById('dbType');
+    const isCloudbase = select?.value === 'cloudbase';
+    const supabaseFields = document.getElementById('dbFieldsSupabase');
+    const cloudbaseFields = document.getElementById('dbFieldsCloudbase');
+    if (supabaseFields) supabaseFields.style.display = isCloudbase ? 'none' : 'block';
+    if (cloudbaseFields) cloudbaseFields.style.display = isCloudbase ? 'block' : 'none';
+  },
+
   readDbForm() {
     const value = id => String(document.getElementById(id)?.value || '').trim();
+    const dbType = document.getElementById('dbType')?.value === 'cloudbase' ? 'cloudbase' : 'supabase';
     return {
-      envId: value('dbEnvId'),
+      dbType,
+      url: value('dbUrl'),
+      anonKey: value('dbAnonKey'),
       serviceKey: value('dbServiceKey'),
+      envId: value('dbEnvId'),
+      cloudServiceKey: value('dbCloudServiceKey'),
       publishableKey: value('dbPublishableKey'),
     };
   },
@@ -521,7 +587,10 @@ const Settings = {
 
   clearDatabase() {
     if (!window.confirm('确定清除本机数据库连接配置吗？')) return;
-    Store.write(this.DB_KEY, { envId: '', serviceKey: '', publishableKey: '' });
+    Store.write(this.DB_KEY, {
+      dbType: 'supabase', url: '', anonKey: '', serviceKey: '',
+      envId: '', cloudServiceKey: '', publishableKey: '',
+    });
     showToast('数据库连接配置已清除，将使用服务端环境变量。');
     this.render();
   },
@@ -530,8 +599,14 @@ const Settings = {
     const result = document.getElementById('dbResult');
     const button = document.getElementById('dbTestBtn');
     const config = this.readDbForm();
-    if (!config.envId || (!config.serviceKey && !config.publishableKey)) {
-      if (result) { result.className = 'settings-result error'; result.textContent = '❌ 请先填写 Env ID 和至少一项 Key。'; }
+    const complete = config.dbType === 'cloudbase'
+      ? Boolean(config.envId && (config.cloudServiceKey || config.publishableKey))
+      : Boolean(config.url && (config.anonKey || config.serviceKey));
+    if (!complete) {
+      const hint = config.dbType === 'cloudbase'
+        ? '请先填写 CloudBase Env ID 和至少一项 Key。'
+        : '请先填写 Supabase Project URL 和 Anon Key（或 Service Role Key）。';
+      if (result) { result.className = 'settings-result error'; result.textContent = `❌ ${hint}`; }
       return;
     }
     Store.write(this.DB_KEY, config);
@@ -540,13 +615,20 @@ const Settings = {
       const response = await fetch('/api/db-test', {
         method: 'POST',
         headers: this.authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(config),
+        body: JSON.stringify({
+          dbType: config.dbType,
+          url: config.url,
+          anonKey: config.anonKey,
+          serviceKey: config.dbType === 'cloudbase' ? config.cloudServiceKey : config.serviceKey,
+          envId: config.envId,
+          publishableKey: config.publishableKey,
+        }),
       });
       const data = await response.json();
       if (result) {
         result.className = `settings-result ${response.ok ? 'ok' : 'error'}`;
         result.textContent = response.ok
-          ? `✅ ${data.message}（密钥来源：${data.keySource}，app_settings ${data.count} 行）`
+          ? `✅ ${data.message}（${data.dbType || config.dbType}｜密钥来源：${data.keySource}，app_settings ${data.count} 行）`
           : `❌ 连接失败：${data.error || `HTTP ${response.status}`}`;
       }
     } catch (error) {
@@ -714,9 +796,9 @@ const Settings = {
     return `
       <div class="settings-card">
         <h2 class="settings-section-title">ℹ️ 关于</h2>
-        <p class="settings-hint">体育教师工作台 · 数据保存在本机浏览器与腾讯云 CloudBase PostgreSQL。</p>
+        <p class="settings-hint">体育教师工作台 · 数据保存在本机浏览器与 Supabase（兼容 CloudBase PostgreSQL）云端数据库。</p>
         <div class="settings-note">
-          · AI Key、CloudBase Key、GitHub PAT 均为本机配置，不会上传云端。<br>
+          · AI Key、数据库 Key（Supabase / CloudBase）、GitHub PAT 均为本机配置，不会上传云端。<br>
           · 管理员模式下才能查看 / 修改数据库连接与 GitHub 备份。<br>
           · 旧环境变量配置仅在前端没有配置时作为兜底。
         </div>

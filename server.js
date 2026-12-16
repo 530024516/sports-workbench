@@ -51,7 +51,7 @@ const AI_ROUTES = {
   '/api/fitness': 'fitness',
 };
 
-// CloudBase 配置状态（不下发密钥，密钥只存在于服务端 process.env）
+// 数据库配置状态（Supabase 优先，CloudBase 兼容；不下发密钥）
 function sendSupabaseConfig(req, res) {
   if (!isConfigAllowed(req)) {
     res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -62,6 +62,7 @@ function sendSupabaseConfig(req, res) {
   const payload = JSON.stringify({
     configured,                     // 统一字段名，与 api/config.js 一致
     supabaseConfigured: configured, // 旧字段，保留兼容
+    dbType: configured ? supabase.getDBType() : 'local',
     keySource: configured ? supabase.getConfigSource() : '',
   });
   res.writeHead(200, {
@@ -197,6 +198,6 @@ server.requestTimeout = Math.max(server.requestTimeout || 0, AI_TIMEOUT_MS + 300
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`体育教师工作台运行中: http://localhost:${PORT}`);
   console.log(supabase.isSupabaseConfigured()
-    ? `数据存储: 腾讯云 CloudBase PostgreSQL（${supabase.getConfigSource()} key）`
-    : '数据存储: localStorage（未检测到 CLOUDBASE_ENV_ID / CLOUDBASE_SERVICE_KEY）');
+    ? `数据存储: ${supabase.getDBType() === 'cloudbase' ? '腾讯云 CloudBase PostgreSQL' : 'Supabase'}（${supabase.getConfigSource()} key）`
+    : '数据存储: localStorage（未检测到 SUPABASE_URL / SUPABASE_ANON_KEY 或 CloudBase 环境变量）');
 });
