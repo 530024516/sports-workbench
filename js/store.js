@@ -147,16 +147,16 @@ function isNetworkFailure(error) {
   return /fetch failed|failed to fetch|networkerror|network error|load failed|signal is aborted|超时|timed?\s*out|econn|enotfound|eai_again|socket hang up|连接被|放弃本次读取|不可达/.test(message);
 }
 
-// 所有接口请求的统一超时上限
-// 20 秒：Vercel（尤其免费版）冷启动 + Supabase 首次连接经常超过 5 秒，
-// 5 秒会在 Network 面板表现为 (canceled)、传输 0 kB，数据永远拉不下来
-const REQUEST_TIMEOUT = 20000;
-// 冷启动等待云端的上限：到点就先出界面，绝不让页面无限期卡在加载动画
-const COLD_START_TIMEOUT = REQUEST_TIMEOUT;
+// /api/data 的 GET/POST 统一放宽到 60 秒，与 Vercel maxDuration=60 对齐：
+// 后端还在冷启动读取时，浏览器绝不能先 abort（现象：Network canceled / 0 kB）。
+const REQUEST_TIMEOUT = 60000;
+const READ_REQUEST_TIMEOUT = 60000;
+// 冷启动等待云端的上限：与读取预算对齐，到点就先出界面，绝不让页面无限期卡在加载动画
+const COLD_START_TIMEOUT = READ_REQUEST_TIMEOUT;
 // 冷启动等待超过这个时间就提示"服务端在冷启动"，避免用户以为卡死
 const SLOW_HINT_DELAY = 6000;
-// 迁移导入数据量大，单独放宽到 30 秒
-const IMPORT_TIMEOUT = 30000;
+// 迁移导入要走 /api/data 大 payload POST，同样用 60 秒上限
+const IMPORT_TIMEOUT = 60000;
 // 🗑️ 清空大表（几千行循环 DELETE）比普通请求慢得多：单独放宽到 120 秒，
 //    避免前端 20 秒超时把"其实还在删"的请求掐断、误报清空失败
 const CLEAR_TIMEOUT = 120000;
@@ -296,8 +296,14 @@ const Store = {
   syncing: false,
   lastSyncAt: null,
   lastError: null,
+  // 冷启动分阶段读取：先 core（体测/教案/训练/考勤），空闲后再补齐 rest
+  _coreSyncPending: true,
+  _restSyncScheduled: false,
+  // 部分表读取失败时静默延迟重试一次的去重键（phase + 失败的键）
+  _partialRetryKeys: new Set(),
   // 对外的只读常量（排障/测试用）
   requestTimeout: REQUEST_TIMEOUT,
+  readRequestTimeout: READ_REQUEST_TIMEOUT,
   // 请求串行闸门：保证同一时刻只有一个 /api 请求在飞，
   // 超时也必须等这一发彻底结束（abort 生效）后才允许发下一次，避免并发堆积
   _requestChain: Promise.resolve(),
@@ -1090,7 +1096,7 @@ const Store = {
    * 带自动重试的同步：超时/网络波动时隔 RETRY_DELAY 再试一次，
    * 只有全部尝试都失败，才判定为「未连接」并回退 localStorage（不会一超时就放弃）
    */
-  async _syncWithRetry({ timeout = REQUEST_TIMEOUT, silent = true, attempts = MAX_SYNC_ATTEMPTS } = {}) {
+  async _syncWithRetry({ timeout = READ_REQUEST_TIMEOUT, silent = true, attempts = MAX_SYNC_ATTEMPTS } = {}) {
     let lastError = null;
     for (let attempt = 1; attempt <= attempts; attempt++) {
       try {
@@ -1134,6 +1140,43 @@ const Store = {
       return;
     }
     setTimeout(task, delay);
+  },
+
+  /** 核心表读完后，空闲期再补齐其它表；同一时刻只排一次，避免重复打后端 */
+  _scheduleRestSync() {
+    if (this._restSyncScheduled) return;
+    this._restSyncScheduled = true;
+    this.deferIdle(() => {
+      this._restSyncScheduled = false;
+      Promise.resolve(this.sync()).catch(error => {
+        console.warn('[Store] 非核心表补齐同步失败，下次进入页面继续：', error?.message || error);
+      });
+    }, 600);
+  },
+
+  /**
+   * 部分表没读到（冷启动超时/熔断）且本地已有缓存：
+   * 不弹红色提示，只 console.warn，并在空闲期静默重试一次。
+   * 同一组失败键只重试一次，避免切页时反复打后端。
+   */
+  _schedulePartialRetry(failedKeys, phase = 'all') {
+    if (!Array.isArray(failedKeys) || !failedKeys.length) return;
+    const cached = failedKeys.some(key => !this._isEmptyValue(this.cache.get(key)));
+    if (!cached) return;
+    const retryKey = `${phase}:${failedKeys.slice().sort().join(',')}`;
+    if (this._partialRetryKeys.has(retryKey)) return;
+    this._partialRetryKeys.add(retryKey);
+    if (this._partialRetryKeys.size > 20) {
+      const oldest = this._partialRetryKeys.values().next().value;
+      this._partialRetryKeys.delete(oldest);
+    }
+    console.warn(`[Store] 云端有 ${failedKeys.length} 项未读到（${failedKeys.join('、')}），`
+      + '本地缓存已保留；将在空闲期静默重试一次');
+    this.deferIdle(() => {
+      Promise.resolve(this.sync()).catch(error => {
+        console.warn('[Store] 部分表静默重试仍未成功，继续使用本地缓存：', error?.message || error);
+      });
+    }, 3000);
   },
 
   /**
@@ -1289,7 +1332,7 @@ const Store = {
   },
 
   /** 单次同步：失败一律 throw，由 _syncWithRetry 负责重试与降级 */
-  async _syncOnce({ timeout = REQUEST_TIMEOUT } = {}) {
+  async _syncOnce({ timeout = READ_REQUEST_TIMEOUT } = {}) {
     if (this._authBlocked) return { ok: false, changed: [], reason: 'auth-blocked' };
     // 🤫 静默本地模式：一个 GET 都不发，安静用本地缓存
     if (this.isQuietLocalMode()) return { ok: false, changed: [], reason: 'quiet' };
@@ -1301,9 +1344,12 @@ const Store = {
     // ⏸ 排障 / 强行恢复期间：连请求都不发，云端 0 条一点机会都没有
     if (this._cloudPaused) return { ok: false, changed: [], reason: 'paused' };
     const epoch = this._purgeEpoch;      // 发出请求时记下世代号
+    // 第一次只拉核心表，避免冷启动一次性占用整个 Supabase 连接池
+    const isCorePhase = this._coreSyncPending === true;
+    const syncURL = isCorePhase ? '/api/data?phase=core' : '/api/data';
     let payload;
     try {
-      payload = await this._fetchJSON('/api/data', { headers: { Accept: 'application/json' } }, timeout);
+      payload = await this._fetchJSON(syncURL, { headers: { Accept: 'application/json' } }, timeout);
     } catch (error) {
       // 🤫 被静默取消的请求：不当成同步失败，安静回退本地缓存
       if (error?.quiet) return { ok: false, changed: [], reason: 'quiet' };
@@ -1316,6 +1362,11 @@ const Store = {
       return { ok: false, reason: 'purged', changed: [] };
     }
     this.schema = payload.keys || null;
+    // 核心表这一轮已经成功拿到响应；其余表交给空闲期的补齐请求
+    if (isCorePhase) {
+      this._coreSyncPending = false;
+      if (payload.partial) this._scheduleRestSync();
+    }
 
     if (payload.mode === 'supabase' && payload.data) {
       this.cloudState = 'on';
@@ -1330,7 +1381,10 @@ const Store = {
       const failedKeys = Array.isArray(payload.errors)
         ? payload.errors.map(item => item?.key).filter(Boolean)
         : [];
-      const changed = this._applyCloud(payload.data, { failedKeys });
+      const changed = this._applyCloud(payload.data, {
+        failedKeys,
+        partial: payload.partial === true,   // 分阶段读取：没返回的键绝不能当成「云端空」
+      });
       /* 回写本地镜像：只写「这次真正变了」的键 + 云端已删除（缓存为 null）的键。
          ⚠️ 不再全量回写：多个 iframe 共享同一份 localStorage，一个缓存还是旧值的兄弟
             iframe 全量回写，会把报名页刚落盘的新数据盖成旧数据（用户一刷新就"数据没了"）。 */
@@ -1345,13 +1399,13 @@ const Store = {
       if (!this._backedUp) { this._clearStaleLocalBackups(); this._backedUp = true; }
       this.lastSyncAt = Date.now();
 
-        // 个别表结构异常（缺列等）时明确提示，避免"以为同步了其实没有"
+        /* 部分表未读到（冷启动超时/熔断）：本地缓存已经保留，绝不弹红色失败提示。
+           只写控制台警告，并在空闲期静默重试一次；防覆盖锁仍由 failedKeys 保护。 */
         if (Array.isArray(payload.errors) && payload.errors.length) {
           const tables = payload.errors.map(item => item.table).join('、');
-          console.warn('[Store] 部分云端数据读取失败：', payload.errors);
-          if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-            window.showToast(`云端 ${payload.errors.length} 项数据读取失败（${tables}），请检查这些表的结构是否为 id/data/ord/updated_at。`, 'error');
-          }
+          console.warn(`[Store] 本次有 ${payload.errors.length} 项云端数据未读到（${tables}）：`
+            + '已保留本地缓存，稍后静默重试一次', payload.errors);
+          this._schedulePartialRetry(failedKeys, payload.phase);
         }
 
         // 无论有无差异都派发，确保页面用云端数据强制重绘（旧缓存不会被留在屏幕上）
@@ -1513,6 +1567,9 @@ const Store = {
       return changed;
     }
     CLOUD_KEYS.forEach(key => {
+      /* 🧩 分阶段读取：本次请求没包含的键原样保留本地缓存，
+         绝不能因为 data 里没有它就被当成「云端空」而反推覆盖。 */
+      if (options.partial && !Object.prototype.hasOwnProperty.call(data, key)) return;
       /* 🔒 视图优先级锁（最高优先，连 force:true 也绕不过）：
          用户刚主动从离线资源库载入的这份数据是【当前视图的唯一可信副本】，
          云端旧快照、后台同步结果、未确认锁、反推自愈一律不许碰它。
