@@ -888,6 +888,76 @@ await test('㊴ 退役键所有写入通道零请求（write / writeCritical / _
   equal(env.calls.slice(before).filter(call => call.method === 'POST').length, 0, '整段零 POST');
 });
 
+const KB_KEY = 'pe_sports_kb_v1';
+const kbSnapshot = (nodes = [], clearedAt) => ({
+  version: 1,
+  nodes,
+  cards: [],
+  checks: [],
+  manual: [],
+  settings: {},
+  meta: clearedAt ? { clearedAt } : {},
+});
+
+await test('㊵ 本地空 + 旧 clearedAt + 云端有数据 → 采用云端，不反推空数据', async () => {
+  const oldClearedAt = Date.now() - 30 * 60 * 1000;   // 30 分钟前，已过期
+  const cloudNodes = Array.from({ length: 6 }, (_, i) => ({ id: `n-${i}`, title: `成果${i}` }));
+  const env = createStore({
+    seed: {
+      [KB_KEY]: kbSnapshot([], oldClearedAt),
+      [`pe_store_cleared_v1::${KB_KEY}`]: JSON.stringify({ at: oldClearedAt }),
+    },
+    cloud: () => ({ mode: 'supabase', partial: false, data: { [KB_KEY]: kbSnapshot(cloudNodes) } }),
+  });
+  await env.Store.start();
+  await env.pump();
+  const stored = env.Store.read(KB_KEY, null);
+  equal(stored?.nodes?.length, 6, '必须拉取云端 6 条成果，而不是保持本地空');
+  const posts = env.calls.filter(call => call.method === 'POST' && call.body?.key === KB_KEY);
+  equal(posts.length, 0, '不得把本地空数据 POST 上云覆盖线上数据');
+  assert(env.logs.some(line => line.includes('采用云端，取消本地空反推')),
+    '应打印「云端有数据，采用云端，取消本地空反推」诊断');
+});
+
+await test('㊶ clearedAt 超过 10 分钟自动失效，新鲜标记仍有效', async () => {
+  const env = createStore({ seed: {} });
+  const stale = Date.now() - 20 * 60 * 1000;
+  const fresh = Date.now() - 1000;
+  env.Store.markCleared(KB_KEY, stale);
+  equal(env.Store.isCleared(KB_KEY), 0, '过期清空标记必须自动失效');
+  env.Store.markCleared(KB_KEY, fresh);
+  equal(env.Store.isCleared(KB_KEY), fresh, '10 分钟内的清空标记仍应有效');
+});
+
+await test('㊷ 本地有数据、云端空 → 仍允许把本地数据补推到云端', async () => {
+  const localNodes = [{ id: 'n-local', title: '本地成果' }];
+  const env = createStore({
+    seed: { [KB_KEY]: kbSnapshot(localNodes) },
+    cloud: () => ({ mode: 'supabase', partial: false, data: {} }),
+  });
+  await env.Store.start();
+  await env.pump();
+  const posts = env.calls.filter(call => call.method === 'POST'
+    && call.body?.key === KB_KEY && call.body?.value?.nodes?.length > 0);
+  assert(posts.length > 0, '本地有数据、云端为空时必须正常补推，不能被新保护误伤');
+});
+
+await test('㊸ 校队/课表/教案本地空时同样不反推，采用云端数据', async () => {
+  for (const key of ['pe_team_training_v1', 'pe_schedule_v1', 'pe_lesson_plans']) {
+    const cloudValue = { items: [{ id: 'cloud-1', title: '云端数据' }] };
+    const env = createStore({
+      seed: { [key]: {} },
+      cloud: () => ({ mode: 'supabase', partial: false, data: { [key]: cloudValue } }),
+    });
+    await env.Store.start();
+    await env.pump();
+    const stored = env.Store.read(key, null);
+    assert(stored?.items?.length === 1, `${key} 应采用云端数据`);
+    const posts = env.calls.filter(call => call.method === 'POST' && call.body?.key === key);
+    equal(posts.length, 0, `${key} 本地空时不得反推上云`);
+  }
+});
+
 const failed = results.filter(result => !result.ok);
 console.log(`\n${failed.length ? '❌' : '✅'} ${results.length - failed.length}/${results.length} 通过\n`);
 if (failed.length) process.exitCode = 1;

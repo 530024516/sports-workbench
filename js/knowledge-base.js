@@ -483,7 +483,7 @@ const SportsKB = {
     });
   },
 
-  /** 管理员主动清空全部知识库：显式 allowEmpty + 永久清空标记 */
+  /** 管理员主动清空全部知识库：显式 allowEmpty + 短时（10 分钟）清空标记 */
   async clearAll() {
     if (!window.confirm('确定清空整个知识库吗？节点、卡片、抽查、工作手册都会被删除，且此操作不可恢复。')) return;
     this.state = this.emptyState({ clearedAt: Date.now() });
@@ -719,7 +719,7 @@ const SportsKB = {
       const isDelete = options.delete === true;
       const allEmpty = !this.state.nodes.length && !this.state.cards.length
         && !this.state.checks.length && !this.state.manual.length;
-      /* ✅ 删空最后一条时落永久清空标记；之后启动不再注入示例、不再恢复备份 */
+      /* ✅ 删空最后一条时落短时清空标记（10 分钟）；期间不注入示例、不恢复备份 */
       if (isDelete && allEmpty) {
         this.state.meta = { ...(this.state.meta || {}), clearedAt: this.state.meta?.clearedAt || Date.now() };
       }

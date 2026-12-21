@@ -292,6 +292,19 @@ const CLEAR_MARKER_PREFIX = 'pe_store_clear_v1::';
  * 之后任何默认数据 / 备份 / 云端旧快照都不许把数据再种回来。
  */
 const CLEARED_MARKER_PREFIX = 'pe_store_cleared_v1::';
+/**
+ * ⏰ 清空标记不是永久武器：只在用户主动清空后 10 分钟内挡住旧云端快照复活。
+ * 过期后自动解除 —— 否则 localhost 上一条几个月前的 clearedAt 会让本机永远空着，
+ * 甚至在启动时把空数据反推上云，把线上刚填的数据洗掉。
+ */
+const CLEARED_MARKER_TTL_MS = 10 * 60 * 1000;
+/**
+ * 🛡️ 启动保护键：本地为空（或只有清空事实）时必须先等云端 GET 完成，
+ * 确认云端状态后才允许渲染决策 / 反推。绝不在首次同步前把本地空数据 POST 上云。
+ */
+const BOOT_GUARDED_KEYS = [
+  'pe_sports_kb_v1', 'pe_team_training_v1', 'pe_schedule_v1', 'pe_lesson_plans',
+];
 // 整体判定为"未连接"后的定时重连（有上限，不会无限重试）
 // ⚡ 线上（Vercel 冷启动慢）8 秒一发太密：拉长到 30 秒，并主要靠窗口 focus 事件驱动补一次。
 const MAX_RECONNECT = 3;
@@ -364,8 +377,10 @@ const Store = {
    * _applyCloud 收到早于该时刻的云端快照时直接忽略，避免旧数据回灌。
    */
   deletingKeys: new Map(),
-  /** ✅ 已清空标记（永不过期，除非用户主动重新载入数据）：key → clearedAt */
+  /** ✅ 已清空标记（10 分钟内有效，过期自动解除）：key → clearedAt */
   clearedKeys: new Map(),
+  /** 云端已确认有数据的键：本地空时禁止反推覆盖，只拉取 */
+  _knownCloudHasData: new Set(),
   // 清空云端失败后的后台补清定时器：key → timer
   _clearRetryTimers: new Map(),
   // 上一次同步的防污染报告：{ protected, refused, healed }，供 _logOverwrite 打印
@@ -451,9 +466,21 @@ const Store = {
     this._restoreUnconfirmed();
     /* 注册 online 自愈：网络恢复后把延期隔离的历史队列放回并重新排续传 */
     this._bindOnlineRecovery();
+    /* 🛡️ 启动保护：本地关键键为空（尤其只有 clearedAt 的空知识库）时，
+       绝不能先渲染再后台补推 —— 否则本机空快照会在云端 GET 回来之前被 POST 上云，
+       把线上刚填的数据洗掉。这些键必须先等云端，确认状态后再决定本地怎么处理。 */
+    const hasEmptyGuardedKey = BOOT_GUARDED_KEYS.some(key => {
+      const value = this._readLocalValue(key);
+      // 只有"本地确实存了一份空快照"才需要先等云端；从没写过的键没有反推风险
+      return value !== undefined && value !== null && !this._hasRealContent(key, value);
+    });
+    if (hasEmptyGuardedKey) {
+      console.log('[Store] 🛡️ 本地关键数据为空，先等待云端 GET 完成再决定渲染/推送'
+        + '（避免空数据反推覆盖云端）：' + BOOT_GUARDED_KEYS.join('、'));
+    }
     try {
-      if (hasCache || restored) {
-        // ① 有缓存：先让页面用本地数据立即渲染
+      if ((hasCache || restored) && !hasEmptyGuardedKey) {
+        // ① 有缓存且关键键都有内容：先让页面用本地数据立即渲染
         this._finishStart();
         // ② 页面先用缓存画出来，后台同步挪到空闲期（Vercel 上不会被冷启动拖住交互）
         this.deferIdle(() => { this._syncPromise = this.sync(); }, 500);
@@ -1661,14 +1688,30 @@ const Store = {
       }
       const next = data[key] === undefined ? null : data[key];
       const cloudEmpty = this._isEmptyValue(next);
-      /* ✅ 已清空标记：云端旧快照（早于清空时间）一律不复活；更新的快照才允许落地 */
+      /* 🛡️ 已清空标记：只挡住【清空之前】的旧快照。
+         云端若是清空后新建的有效数据（不带 clearedAt，或时间戳更新），
+         说明它比本地的"已清空"事实更新 —— 解除标记、采用云端，绝不拿旧标记挡路。 */
       const clearedAt = this.isCleared(key);
-      if (clearedAt && !cloudEmpty && this._cloudSnapshotTime(key, options.payload) <= clearedAt) {
-        protectedKeys.push(key);
-        console.log(`[Store] ✅ ${key} 已被用户清空，忽略云端旧快照（清空于 ${new Date(clearedAt).toISOString()}）`);
-        return;
+      if (clearedAt && !cloudEmpty) {
+        const cloudTime = this._cloudSnapshotTime(key, options.payload);
+        const cloudHasClearedFlag = Boolean(next?.meta?.clearedAt);
+        if (!cloudHasClearedFlag || (cloudTime && cloudTime > clearedAt)) {
+          this.unmarkCleared(key);
+          console.log(`[Store] ✅ ${key} 云端有数据，采用云端，取消本地空反推`
+            + `（本地清空于 ${new Date(clearedAt).toISOString()}，云端快照`
+            + `${cloudTime ? ` ${new Date(cloudTime).toISOString()}` : '无时间戳'}）`);
+        } else {
+          protectedKeys.push(key);
+          console.log(`[Store] ✅ ${key} 已被用户清空，忽略云端旧快照（清空于 ${new Date(clearedAt).toISOString()}）`);
+          return;
+        }
       }
-      const localHasData = !this._isEmptyValue(current);
+      /* 记录云端哪些键有数据：本地空时据此跳过反推，只拉取 */
+      if (!cloudEmpty) this._knownCloudHasData.add(key);
+      else this._knownCloudHasData.delete(key);
+      /* 🛡️ 知识库本地带 clearedAt 的空快照算"空"，云端有效数据才能正常落地并打印诊断 */
+      const localHasData = isClearableKey(key)
+        ? this._hasRealContent(key, current) : !this._isEmptyValue(current);
       /* 🗑️ 大单元「防云端覆盖强锁」已随架构解耦下线：
          pe_big_unit_design_v1 现在只在 localStorage 里，云端结果根本不会遍历到它
          （上面的循环走 CLOUD_KEYS），既不需要拒绝覆盖，也不需要把本地反推回云端。 */
@@ -1691,7 +1734,8 @@ const Store = {
          老师看到的现象就是"云端明明有数据，手机上却看不到"。
          反过来，手机端也绝不会用自己那份空缓存去覆盖云端（见下面的底线规则）。 */
       if (!cloudEmpty && !localHasData) {
-        console.log(`[Store] ✅ 云端 ${key} 有 ${this._sizeOf(next)}，本地是空的 → 强制用云端数据覆盖本地并重绘`);
+        console.log(`[Store] ✅ 云端 ${key} 有 ${this._sizeOf(next)}，本地是空的 → 采用云端，取消本地空反推，`
+          + '强制用云端数据覆盖本地并重绘');
       }
       /* ⛔ 云端空数据防污染 —— 必须放在「无差异」早退【之前】。
          否则"云端 0 条 + 本地也 0 条"会被判定成无差异直接 return，
@@ -1786,6 +1830,15 @@ const Store = {
    */
   _pushBackToCloud(key, value) {
     if (this.isCleared(key)) return;                // ✅ 已清空：绝不把旧本地数据反推回云端
+    /* 🛡️ 启动 / 恢复期：本地是空的（或只有 clearedAt）时，无论云端有没有数据都绝反推。
+       有云端数据证据时打印指定诊断，否则说明首次 GET 还没回来，同样等待。 */
+    if (BOOT_GUARDED_KEYS.includes(key) && !this._hasRealContent(key, value)) {
+      const reason = this._knownCloudHasData.has(key)
+        ? '本地空，云端有数据，跳过反推，等待云端同步'
+        : '本地空且云端状态未确认，跳过反推，等待云端同步';
+      console.log(`[Store] ${reason}：${key}`);
+      return;
+    }
     if (this.isLocalOnly(key)) return;             // 🏠 仅本机草稿：绝不反推云端
     if (this._readOnlyPull) return;                // ⛔ 纯拉取模式：绝不向云端发送任何修改
     if (this._cloudPaused) return;                 // ⏸ 暂停期间不上锁、不推送
@@ -2270,8 +2323,13 @@ const Store = {
          现在：清空必须由调用方显式声明；"从有变无"只更新本地，绝不往云端发清空请求。
          （删掉某一条记录依然能生效：payload 变小 → 服务端按 id 删掉那一条旧行。） */
       const explicitClear = options.force === true || options.allowEmpty === true || options.clearIntent === true;
-      const wasEmpty = !this._hasContent(key, previousValue);
-      const nowEmpty = !this._hasContent(key, merged);
+      /* 🛡️ 知识库：带 clearedAt 的空快照在 _hasContent 里算"有内容"（为了让清空事实能上云），
+         但对【推送闸门】必须按真实业务数据判空，否则本机空快照会被当成有效数据推上云，
+         把线上刚填的数据洗掉。只有显式 allowEmpty 的清空操作例外。 */
+      const wasEmpty = isClearableKey(key)
+        ? !this._hasRealContent(key, previousValue) : !this._hasContent(key, previousValue);
+      const nowEmpty = isClearableKey(key)
+        ? !this._hasRealContent(key, merged) : !this._hasContent(key, merged);
       if (nowEmpty && !explicitClear) {
         console.warn(`[Store] ⛔ ${key} 本地这份是空的，已拦下这次云端推送`
           + '（空数据推上去会把云端洗成 0 条）。'
@@ -2435,6 +2493,18 @@ const Store = {
       return Object.keys(value).length > 0;
     }
     return Boolean(value) && String(value).trim() !== '';
+  },
+
+  /**
+   * 真正有业务数据（不把 meta.clearedAt 这种"清空事实"当成内容）。
+   * 只有可清空标记键需要它：空知识库快照带 clearedAt 时 _hasContent 会返回 true，
+   * 但那【没有任何 nodes/cards/manual】，绝不能据此反推 / 补推覆盖云端有效数据。
+   */
+  _hasRealContent(key, value) {
+    if (!isClearableKey(key)) return this._hasContent(key, value);
+    if (!value || typeof value !== 'object') return false;
+    return ['nodes', 'cards', 'checks', 'manual'].some(field =>
+      Array.isArray(value[field]) && value[field].length > 0);
   },
 
   /* ---------------- 「本地时光机」备份 ----------------
@@ -2640,7 +2710,11 @@ const Store = {
     const saved = this.write(key, value, { push: false, allowEmpty, force });   // ① 本地立即生效（含防覆盖）
     const entry = this._pendingWrites.get(key);
     // clear = 用户亲手要清空（写空就是目的）→ 允许把空数据推到云端；其它情况一律不许写空
-    const clearIntent = (allowEmpty === true || force === true) && !this._hasContent(key, saved);
+    // 🛡️ 知识库带 clearedAt 的空快照必须按【真实内容】判空，否则清空会被误判成"非空写入"，
+    //    走普通推送通道后被启动保护拦下，导致用户主动清空无法同步到云端。
+    const emptyForClear = isClearableKey(key)
+      ? !this._hasRealContent(key, saved) : !this._hasContent(key, saved);
+    const clearIntent = (allowEmpty === true || force === true) && emptyForClear;
     const lockEntry = {
       value: saved,          // 推的是合并后的最终值，和本地镜像 / 缓存完全一致
       at: entry?.at ?? Date.now(),
@@ -2948,7 +3022,7 @@ const Store = {
          ① 它会让之后的每次云端同步都跳过这个键 → 手机端明明能从云端拉到教案，却一直显示空的；
          ② 它还会被当成"待补推的写入" → 把空数据推回云端 → 反向把云端洗成 0 条。
          所以空值的锁直接作废（除非它明确带着 clear:true —— 那是用户亲手清空，要保留）。 */
-      if (!this._hasContent(key, value) && info?.clear !== true) {
+      if (!this._hasRealContent(key, value) && info?.clear !== true) {
         try { localStorage.removeItem(lockKey); } catch (error) { /* 忽略 */ }
         return;
       }
@@ -3015,7 +3089,7 @@ const Store = {
         const value = this._readLocalValue(key);
         if (value === undefined || value === null) continue;
         // 同上：本地这份为空时不上锁（空锁会挡住云端数据落地，还会被当成待补推把空推回云端）
-        if (!this._hasContent(key, value) && info?.clear !== true) continue;
+        if (!this._hasRealContent(key, value) && info?.clear !== true) continue;
         // 被熔断的键：只保护、不重排队（否则刷新后又变成无限重试）
         if (info?.failed) {
           this._failedWrites.set(key, { attempts: info?.attempts || 0, lastError: '写入云端失败已熔断', at: info?.at || Date.now(), value });
@@ -3103,6 +3177,9 @@ const Store = {
     if (this._isPlainObject(value)) {
       if (key === UNIT_DESIGN_KEY) return !this._unitDesignHasContent(value);
       if (this._isMeetKey(key)) return !this._hasContent(key, value);  // 运动会：报名 0 条 = 空
+      /* 🛡️ 知识库：nodes/cards/checks/manual 全空即空载荷（哪怕带 meta.clearedAt）。
+         清空上云走 _persistClear 专属通道，不经过这里。 */
+      if (isClearableKey(key)) return !this._hasRealContent(key, value);
       return Object.keys(value).length === 0;
     }
     return !String(value).trim();
@@ -3136,6 +3213,16 @@ const Store = {
        游客模式下这些请求直接跳过，就不会出现 403，也就不会触发任何弹窗提示。 */
     if (!this._canWriteCloud()) {
       console.warn(`[Store] ⛔ ${key} 未写入云端：当前是游客模式（只读）`);
+      return false;
+    }
+    /* 🛡️ 启动 / 恢复期：本地空（或只有 clearedAt）时对受保护键绝不自动推送。
+       用户主动清空走 _persistClear 专属通道，不经过这里；用户正常保存是非空数据，也不受影响。 */
+    if (BOOT_GUARDED_KEYS.includes(key) && !this._hasRealContent(key, value)) {
+      const reason = this._knownCloudHasData.has(key)
+        ? '本地空，云端有数据，跳过反推，等待云端同步'
+        : '本地空且云端状态未确认，跳过反推，等待云端同步';
+      console.log(`[Store] ${reason}：${key}（_persist 已拦下）`);
+      this._clearUnconfirmed(key);
       return false;
     }
     /* ⛔ 死规则（最高优先级）：空载荷【永远不发】—— 不管有没有 clearIntent。
@@ -3583,24 +3670,33 @@ const Store = {
     return 0;
   },
 
-  /** ✅ 用户明确清空过：写入永久标记，默认数据 / 备份 / 旧快照一律不许复活 */
+  /** ✅ 用户明确清空过：写入标记，仅在 10 分钟内挡旧快照 / 默认数据 / 备份复活 */
   markCleared(key, at = Date.now()) {
     this.clearedKeys.set(key, at);
     try { localStorage.setItem(`${CLEARED_MARKER_PREFIX}${key}`, JSON.stringify({ at })); } catch (error) { /* 忽略 */ }
-    console.log(`[Store] ✅ ${key} 已标记为空（清空时间 ${new Date(at).toISOString()}），不再自动恢复`);
+    console.log(`[Store] ✅ ${key} 已标记为空（清空时间 ${new Date(at).toISOString()}），${CLEARED_MARKER_TTL_MS / 60000} 分钟内不再自动恢复`);
     return { ok: true };
   },
 
   isCleared(key) {
     if (!isClearableKey(key)) return 0;   // 🛡️ 课表等普通键绝不受清空标记影响
-    if (this.clearedKeys.has(key)) return this.clearedKeys.get(key);
-    try {
-      const raw = localStorage.getItem(`${CLEARED_MARKER_PREFIX}${key}`);
-      if (!raw) return 0;
-      const at = JSON.parse(raw)?.at || 0;
-      if (at) this.clearedKeys.set(key, at);
-      return at;
-    } catch (error) { return 0; }
+    let at = this.clearedKeys.get(key) || 0;
+    if (!at) {
+      try {
+        const raw = localStorage.getItem(`${CLEARED_MARKER_PREFIX}${key}`);
+        if (raw) at = JSON.parse(raw)?.at || 0;
+      } catch (error) { return 0; }
+    }
+    if (!at) return 0;
+    /* ⏰ 过期即失效：老 clearedAt 不能再当"权威空数据"把本机锁死，
+       更不能让本机空快照据此反推上云洗掉线上数据。 */
+    if (Date.now() - at > CLEARED_MARKER_TTL_MS) {
+      this.unmarkCleared(key);
+      console.log(`[Store] ⏰ ${key} 的清空标记已过期（超过 ${CLEARED_MARKER_TTL_MS / 60000} 分钟），已自动解除`);
+      return 0;
+    }
+    this.clearedKeys.set(key, at);
+    return at;
   },
 
   unmarkCleared(key) {
