@@ -16,6 +16,7 @@ const KB_SOURCE = fs.readFileSync(path.join(ROOT, 'js/knowledge-base.js'), 'utf8
 const DASHBOARD_SOURCE = fs.readFileSync(path.join(ROOT, 'js/dashboard.js'), 'utf8');
 const DATA_SOURCE = fs.readFileSync(path.join(ROOT, 'js/data.js'), 'utf8');
 const SCHEMA_SOURCE = fs.readFileSync(path.join(ROOT, 'lib/store-schema.js'), 'utf8');
+const SUPABASE_SOURCE = fs.readFileSync(path.join(ROOT, 'lib/supabase.js'), 'utf8');
 const AI_SOURCE = fs.readFileSync(path.join(ROOT, 'js/ai-assistant.js'), 'utf8');
 const FITNESS_SOURCE = fs.readFileSync(path.join(ROOT, 'js/fitness.js'), 'utf8');
 const TEAM_SOURCE = fs.readFileSync(path.join(ROOT, 'js/team-training.js'), 'utf8');
@@ -809,6 +810,15 @@ await test('⑳ 首页本周课表：键配置、旧格式兼容与诊断', () =
   includes(SCHEMA_SOURCE, "pe_week_mode: {", '单双周键已映射到 store-schema');
   includes(DATA_SOURCE, 'normalizeScheduleData', '数据层统一兼容旧课表格式');
   includes(DATA_SOURCE, 'courseName', '兼容数组格式的 courseName 字段');
+  includes(SUPABASE_SOURCE, "'pe_schedule_v1'", '课表键在首屏核心读取列表中');
+  includes(STORE_SOURCE, 'async fetchKeys(keys)', 'Store 支持按需拉取指定云端键');
+  includes(DASHBOARD_SOURCE, 'ensureScheduleKeys', '首页空数据时主动补拉课表');
+  includes(DASHBOARD_SOURCE, 'apiDataHasScheduleKey', '诊断日志包含 /api/data 是否返回课表键');
+  includes(DASHBOARD_SOURCE, 'storeMode: typeof Store', '诊断日志包含 Store.mode');
+  includes(DASHBOARD_SOURCE, 'cloudState: typeof Store', '诊断日志包含 cloudState');
+  includes(DASHBOARD_SOURCE, 'lastSyncAt: typeof Store', '诊断日志包含 lastSyncAt');
+  includes(STORE_SOURCE, 'CLEARABLE_MARKED_KEYS', '清空标记键名单显式限定');
+  includes(STORE_SOURCE, "if (!isClearableKey(key)) return 0", '清空标记不误伤课表等普通键');
   includes(DASHBOARD_SOURCE, 'logScheduleDiagnostics', '首页打印课表读取/转换诊断');
   includes(DASHBOARD_SOURCE, 'maybeFallbackWeekMode', '单双周无数据时自动回退到有数据的一周');
   includes(DASHBOARD_SOURCE, "window.addEventListener('store:sync'", '课表显式监听 store:sync');

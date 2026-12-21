@@ -123,6 +123,11 @@ function logScheduleDiagnostics(raw, normalized) {
     : (raw && typeof raw === 'object' ? Object.keys(raw).length : 0);
   const otherMode = currentWeekMode === 'odd' ? 'even' : 'odd';
   const countOf = mode => Object.keys(normalized).filter(key => key.startsWith(mode + '::')).length;
+  const payload = typeof Store !== 'undefined'
+    ? (Store.lastKeyPayloads?.[SCHEDULE_STORAGE_KEY] || Store.lastPayload)
+    : null;
+  const cloudHasSchedule = Boolean(payload?.data
+    && Object.prototype.hasOwnProperty.call(payload.data, SCHEDULE_STORAGE_KEY));
   console.info('[本周课表] 诊断', {
     storeKey: SCHEDULE_STORAGE_KEY,
     weekModeKey: WEEK_MODE_STORAGE_KEY,
@@ -132,6 +137,17 @@ function logScheduleDiagnostics(raw, normalized) {
     visibleCount: countOf(currentWeekMode),
     otherWeekCount: countOf(otherMode),
     rawSample: rawCount ? (Array.isArray(raw) ? raw[0] : Object.entries(raw)[0]) : null,
+    /* 线上排障：/api/data 到底有没有返回这个键 / 后端是否真的连上了 */
+    apiDataHasScheduleKey: cloudHasSchedule,
+    apiDataPhase: payload?.phase || '',
+    apiDataConfigured: payload?.configured,
+    apiDbType: payload?.dbType || '',
+    apiKeySource: payload?.keySource || '',
+    apiDataErrors: Array.isArray(payload?.errors) ? payload.errors : [],
+    storeMode: typeof Store !== 'undefined' ? Store.mode : '',
+    cloudState: typeof Store !== 'undefined' ? Store.cloudState : '',
+    lastSyncAt: typeof Store !== 'undefined' && Store.lastSyncAt
+      ? new Date(Store.lastSyncAt).toISOString() : null,
   });
 }
 
@@ -703,11 +719,34 @@ function renderCharts() {
   });
 }
 
+/* 首屏 rawCount=0 时，主动按 keys 拉一次课表：
+   即使 core/rest 分阶段读取漏掉或失败，也能拿到 /api/data?keys=pe_schedule_v1,pe_week_mode 的结果。 */
+let scheduleKeyFetchDone = false;
+let scheduleKeyFetching = false;
+async function ensureScheduleKeys() {
+  if (scheduleKeyFetchDone || scheduleKeyFetching) return;
+  if (typeof Store.fetchKeys !== 'function') return;
+  if (Object.keys(DB.getSchedule()).length) return;
+  scheduleKeyFetching = true;
+  try {
+    const result = await Store.fetchKeys([SCHEDULE_STORAGE_KEY, WEEK_MODE_STORAGE_KEY]);
+    if (result?.ok) {
+      scheduleKeyFetchDone = true;
+      refreshDashboardData();
+      renderSchedule();
+      logScheduleDiagnostics(DB.getSchedule(), scheduleData);
+    }
+  } finally {
+    scheduleKeyFetching = false;
+  }
+}
+
 // ==================== 初始渲染 ====================
 // 首屏先用已有数据画一次（可能为空），云端数据回来后整体重绘
 renderDashboardStats();
 renderSchedule();
 renderCharts();
+ensureScheduleKeys();
 
 /* Store 就绪后重取并整体重绘（含本周课表） */
 Store.onReady(() => {
@@ -716,10 +755,12 @@ Store.onReady(() => {
   renderSchedule();
   renderTodos();
   renderCharts();
+  ensureScheduleKeys();
 });
 
 /* Store.onReady 内部已监听 store:sync；这里再显式保证课表在任意同步后都会重渲染 */
 window.addEventListener('store:sync', () => {
   refreshDashboardData();
   renderSchedule();
+  ensureScheduleKeys();
 });

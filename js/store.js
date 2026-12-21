@@ -102,6 +102,13 @@ const LOCAL_ONLY_KEYS = [
 const CLOUD_KEYS = STORE_KEYS.filter(key => !LOCAL_ONLY_KEYS.includes(key));
 
 /**
+ * ✅ 只有显式支持「清空标记」的键才允许 isCleared() 拦截。
+ * 课表 / 体测 / 校队训练等键绝不能被知识库的 clearedAt 误伤。
+ */
+const CLEARABLE_MARKED_KEYS = ['pe_sports_kb_v1'];
+const isClearableKey = key => CLEARABLE_MARKED_KEYS.includes(key);
+
+/**
  * 🗑️ 「彻底退役」名单 —— 与 LOCAL_ONLY_KEYS 的区别：
  *   · LOCAL_ONLY_KEYS：还活着，只是【只存本机】（大单元草稿，页面要能正常读写）；
  *   · RETIRED_LOCAL_KEYS：整个模块都删了，本地一份数据都不该留，也不许再被写回来。
@@ -304,6 +311,10 @@ const Store = {
   isReady: false,
   syncing: false,
   lastSyncAt: null,
+  /** 最近一次 /api/data 响应，供页面诊断「云端到底有没有返回这个键」 */
+  lastPayload: null,
+  /** 按 key 记录最近一次 `/api/data?keys=...` 响应，避免被后续全量同步覆盖 */
+  lastKeyPayloads: {},
   lastError: null,
   // 冷启动分阶段读取：先 core（体测/教案/训练/考勤），空闲后再补齐 rest
   _coreSyncPending: true,
@@ -1367,6 +1378,7 @@ const Store = {
     let payload;
     try {
       payload = await this._fetchJSON(syncURL, { headers: { Accept: 'application/json' } }, timeout);
+      this.lastPayload = payload;
     } catch (error) {
       // 🤫 被静默取消的请求：不当成同步失败，安静回退本地缓存
       if (error?.quiet) return { ok: false, changed: [], reason: 'quiet' };
@@ -2049,6 +2061,44 @@ const Store = {
    * 注册回调：就绪时执行一次，之后每次云端同步带回变更时再执行（用于页面重绘）
    * @returns {Function} 取消注册
    */
+  /**
+   * 按需拉取指定云端键（首页课表等被 phase 过滤或首轮读取失败时使用）。
+   * 只更新这批键，不把它当成「全量同步」，也不会把其它键的本地缓存洗掉。
+   */
+  async fetchKeys(keys) {
+    const list = (Array.isArray(keys) ? keys : [keys]).filter(key => CLOUD_KEYS.includes(key));
+    if (!list.length) return { ok: false, changed: [], reason: 'no-cloud-keys' };
+    if (this._authBlocked || this.isQuietLocalMode() || this._cloudPaused) {
+      return { ok: false, changed: [], reason: 'blocked' };
+    }
+    try {
+      const payload = await this._fetchJSON(
+        `/api/data?keys=${encodeURIComponent(list.join(','))}`,
+        { headers: { Accept: 'application/json' } },
+        READ_REQUEST_TIMEOUT,
+      );
+      this.lastPayload = payload;
+      if (!this.lastKeyPayloads || typeof this.lastKeyPayloads !== 'object') this.lastKeyPayloads = {};
+      list.forEach(key => { this.lastKeyPayloads[key] = payload; });
+      if (payload?.mode !== 'supabase' || !payload.data) {
+        return { ok: false, changed: [], reason: 'no-cloud-data', payload };
+      }
+      const failedKeys = Array.isArray(payload.errors)
+        ? payload.errors.map(item => item?.key).filter(Boolean)
+        : [];
+      const changed = this._applyCloud(payload.data, {
+        failedKeys, partial: true, payload, keys: list,
+      });
+      this._mirrorLocal(changed);
+      this.lastSyncAt = Date.now();
+      this._dispatchSync(changed, { forced: true, keys: list });
+      return { ok: true, changed, payload };
+    } catch (error) {
+      console.warn(`[Store] 按需拉取 ${list.join(',')} 失败：`, error?.message || error);
+      return { ok: false, changed: [], reason: error?.message || String(error) };
+    }
+  },
+
   onReady(callback) {
     if (typeof callback !== 'function') return () => {};
     let active = true;
@@ -3542,6 +3592,7 @@ const Store = {
   },
 
   isCleared(key) {
+    if (!isClearableKey(key)) return 0;   // 🛡️ 课表等普通键绝不受清空标记影响
     if (this.clearedKeys.has(key)) return this.clearedKeys.get(key);
     try {
       const raw = localStorage.getItem(`${CLEARED_MARKER_PREFIX}${key}`);
