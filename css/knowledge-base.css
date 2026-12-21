@@ -2087,3 +2087,7 @@
     max-width: none;
   }
 }
+
+/* 知识体系折叠按钮只在 ≤768px 的公共样式里打开，桌面端默认隐藏 */
+.kb-mobile-tree-toggle { display: none !important; }
+.kb-panel-head { flex-wrap: wrap; gap: 8px; }

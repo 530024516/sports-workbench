@@ -4199,3 +4199,273 @@ table.fitness-gradebook-table .fitness-gb-note {
 @media (max-width: 700px) {
   .guest-perm-grid { grid-template-columns: 1fr; }
 }
+
+/* 手机端专属容器：桌面端默认不渲染，窄屏媒体查询里再打开 */
+.mobile-bottom-nav,
+.mobile-more-backdrop,
+.mobile-more-drawer { display: none; }
+
+/* ========================================================================
+   手机端 App 化布局（≤768px）
+   桌面端 >768px 完全保持原样；这里只描述窄屏覆盖规则。
+   统一用 body 前缀提高特异性，避免后加载的模块 CSS 误覆盖关键布局。
+   ======================================================================== */
+@media (max-width: 768px) {
+  :root {
+    --mobile-nav-height: 56px;
+    --mobile-safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  /* ---------- 1. 隐藏桌面骨架 ---------- */
+  body .sidebar,
+  body .mobile-nav-backdrop,
+  body .topbar-hamburger,
+  body .sidebar-collapse-toggle,
+  body .topbar-date,
+  body .topbar-breadcrumb,
+  body .topbar-right > .topbar-btn[aria-label="设置中心"] {
+    display: none !important;
+  }
+
+  body .app-layout { display: block; min-height: 100vh; }
+  body .main-area { margin-left: 0 !important; width: 100%; }
+  body .page-content {
+    padding: 12px 12px calc(var(--mobile-nav-height) + var(--mobile-safe-bottom) + 20px) !important;
+    max-width: 100% !important;
+    overflow-x: hidden;
+  }
+
+  /* ---------- 2. 底部固定导航 ---------- */
+  body .mobile-bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1000;
+    height: calc(var(--mobile-nav-height) + var(--mobile-safe-bottom));
+    padding-bottom: var(--mobile-safe-bottom);
+    display: flex;
+    align-items: stretch;
+    background: var(--bg-card);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.06);
+  }
+  body .mobile-tab {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: var(--mobile-nav-height);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 4px 2px;
+    color: var(--text-secondary);
+    background: transparent;
+    border: 0;
+    font-size: 11px;
+    line-height: 1.2;
+    text-decoration: none;
+  }
+  body .mobile-tab.active { color: var(--primary); font-weight: 700; }
+  body .mobile-tab-icon { font-size: 21px; line-height: 1; }
+  body .mobile-tab-label {
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ---------- 3. 「更多」底部抽屉 ---------- */
+  body .mobile-more-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 1050;
+    background: rgba(0, 0, 0, 0.45);
+  }
+  body .mobile-more-backdrop[hidden],
+  body .mobile-more-drawer[hidden] { display: none !important; }
+  body .mobile-more-drawer {
+    display: block;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1100;
+    max-height: 78vh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    background: var(--bg-card);
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.2);
+    padding-bottom: var(--mobile-safe-bottom);
+  }
+  body .mobile-more-header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    background: var(--bg-card);
+    border-bottom: 1px solid var(--border);
+    font-size: 16px;
+  }
+  body .mobile-more-close {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--bg-hover);
+    font-size: 22px;
+    color: var(--text-secondary);
+  }
+  body .mobile-drawer-group { padding: 12px 16px; border-bottom: 1px solid var(--border); }
+  body .mobile-drawer-group-title {
+    margin-bottom: 8px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+  }
+  body .mobile-drawer-links { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  body .mobile-drawer-link {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--bg-hover);
+    color: var(--text-primary);
+    font-size: 14px;
+  }
+  body .mobile-drawer-icon { width: 24px; font-size: 18px; text-align: center; }
+
+  /* ---------- 4. 顶栏紧凑化 ---------- */
+  body .topbar { height: 52px; padding: 0 12px; }
+  body .topbar-title { font-size: 15px; }
+  body .topbar-left { flex: 1 1 auto; min-width: 0; }
+  body .topbar-right { flex: 0 0 max-content; width: max-content; min-width: max-content; gap: 6px; }
+  body .admin-topbar-btn { width: max-content; height: 40px; padding: 0 10px; font-size: 13px; flex-shrink: 0; }
+  body .topbar-admin-status { font-size: 12px; }
+
+  /* ---------- 5. 弹窗 ---------- */
+  body .modal-overlay { align-items: center; padding: 0; }
+  body .modal {
+    width: 94vw !important;
+    max-width: 94vw !important;
+    max-height: 86vh !important;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: 12px;
+  }
+  body .modal-header { flex: 0 0 auto; padding: 12px 14px; }
+  body .modal-title { font-size: 16px; }
+  body .modal-close { width: 44px; height: 44px; font-size: 24px; flex-shrink: 0; }
+  body .modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 14px;
+  }
+  body .modal-footer {
+    flex: 0 0 auto;
+    position: sticky;
+    bottom: 0;
+    padding: 10px 14px calc(10px + var(--mobile-safe-bottom));
+    background: var(--bg-card);
+    border-top: 1px solid var(--border);
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  body .modal-footer .btn { flex: 1 1 120px; min-height: 44px; font-size: 14px; }
+
+  /* ---------- 6. 按钮与表单 ---------- */
+  body .btn,
+  body .kb-btn { min-height: 44px; font-size: 14px; }
+  body .form-row,
+  body .kb-form-grid,
+  body .ai-form-grid { flex-direction: column; gap: 0; }
+  body .form-group { margin-bottom: 14px; }
+  body input,
+  body select,
+  body textarea,
+  body .form-control {
+    font-size: 16px !important;
+    max-width: 100%;
+  }
+  body input[type="checkbox"],
+  body input[type="radio"] { width: 18px; height: 18px; }
+  body .toolbar,
+  body .card-header,
+  body .kb-toolbar { flex-wrap: wrap; gap: 8px; }
+
+  /* ---------- 7. 卡片与网格：一律单列 ---------- */
+  body .grid-2,
+  body .grid-3,
+  body .grid-4,
+  body .kb-card-grid,
+  body .ai-scene-grid,
+  body .stats-grid { grid-template-columns: 1fr !important; }
+  body .card-body { padding: 14px; }
+  body .card-header { padding: 14px; }
+
+  /* ---------- 8. 表格：外层横向滚动，文字不挤成竖排 ---------- */
+  body .page-content :has(> table) {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
+  }
+  body table {
+    width: max-content;
+    min-width: 100%;
+    max-width: none;
+  }
+  body .data-table th,
+  body .data-table td { white-space: nowrap; }
+
+  /* ---------- 9. 顶部 Tab：横向滚动 ---------- */
+  body .kb-tabs,
+  body .ai-tabs,
+  body .sports-meet-tabs,
+  body .tt-day-tabs,
+  body .fitness-bi-tabs,
+  body .schedule-day-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    white-space: nowrap;
+  }
+  body .kb-tab,
+  body .ai-category-tab,
+  body .sports-meet-tab,
+  body .tt-day-tab,
+  body .fitness-bi-tab,
+  body .schedule-day-tab { flex: 0 0 auto; }
+
+  /* ---------- 10. 图表：固定高度、宽度 100% ---------- */
+  body .fitness-bi-chart,
+  body .fitness-weak-chart,
+  body .chart-container { height: 240px !important; width: 100% !important; }
+  body canvas { max-width: 100%; }
+
+  /* ---------- 11. 首页 ---------- */
+  body .stat-card { min-height: 88px; }
+  body .schedule-grid { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  body .schedule-day { min-width: 140px; }
+  body .todo-input-row { flex-wrap: wrap; }
+  body .todo-input-row input { flex: 1 1 100%; }
+
+  /* ---------- 12. 知识库：树折叠为顶部按钮 ---------- */
+  body .kb-mobile-tree-toggle { display: inline-flex !important; }
+  body .kb-tree-panel-body { display: none; }
+  body .kb-page.mobile-tree-open .kb-tree-panel-body { display: block; }
+
+  /* ---------- 13. 设置与游客权限 ---------- */
+  body .guest-perm-grid { grid-template-columns: 1fr !important; }
+  body .guest-perm-row { min-height: 44px; align-items: center; }
+}

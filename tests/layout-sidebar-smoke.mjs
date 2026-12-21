@@ -245,6 +245,21 @@ await test('⑥ 导航项都带 data-tip（折叠后才知道图标是什么）'
   assert(!sidebarHtml.includes('class="nav-submenu" id="navGroup-teaching" hidden'), '二级菜单必须常驻展开');
   assert(!sidebarHtml.includes('local-workspace'), '侧边栏不再包含离线全能工作台入口');
   assert(!sidebarHtml.includes('离线全能工作台'), '侧边栏不再显示离线全能工作台文案');
+
+  const bottomHtml = env.Layout.mobileBottomNavHTML('fitness');
+  assert(bottomHtml.includes('mobile-bottom-nav'), '手机端应统一生成底部导航');
+  ['首页', '体测', 'AI 助手', '知识库', '更多'].forEach(label => {
+    assert(bottomHtml.includes(label), `底部导航应包含「${label}」`);
+  });
+  assert(bottomHtml.includes('id="mobileMoreBtn"'), '底部导航应有更多按钮');
+  assert(bottomHtml.includes('class="mobile-tab nav-item active" data-page="fitness"'), '当前页入口应高亮');
+
+  const drawerHtml = env.Layout.mobileMoreDrawerHTML();
+  ['教学管理', '赛事管理', '个人工具', '其他'].forEach(group => {
+    assert(drawerHtml.includes(group), `更多抽屉应包含「${group}」分组`);
+  });
+  assert(drawerHtml.includes('settings.html'), '更多抽屉应包含设置入口');
+  assert(!drawerHtml.includes('离线全能工作台'), '更多抽屉不应出现已移除入口');
 });
 
 await test('⑦ 游客权限默认配置：只开放首页，缺字段回退默认值', () => {

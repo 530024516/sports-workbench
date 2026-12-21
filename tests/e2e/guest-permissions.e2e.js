@@ -59,7 +59,7 @@ function assert(condition, message) {
     save: [...document.querySelectorAll('#settingsPanel button')].some(button => button.textContent.includes('保存')),
     checked: [...document.querySelectorAll('[data-guest-module]')].filter(node => node.checked).map(node => node.dataset.guestModule),
   }));
-  assert(adminPanel.title.includes('游客权限') && adminPanel.modules === 11 && adminPanel.save, '管理员游客权限面板不完整');
+  assert(adminPanel.title.includes('游客权限') && adminPanel.modules === 10 && adminPanel.save, '管理员游客权限面板不完整');
   assert(adminPanel.checked.join(',') === 'home', `默认应只开放首页，实际：${adminPanel.checked.join(',')}`);
 
   // 只勾选首页并保存

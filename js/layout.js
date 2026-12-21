@@ -48,10 +48,84 @@ const Layout = {
     },
   ],
 
+  /** 手机端底部主导航：只放最高频的 5 个入口，其余进「更多」抽屉 */
+  MOBILE_NAV: [
+    { id: 'dashboard', label: '首页', icon: '🏠' },
+    { id: 'fitness', label: '体测', icon: '💪' },
+    { id: 'ai-assistant', label: 'AI 助手', icon: '🤖' },
+    { id: 'knowledge-base', label: '知识库', icon: '📚' },
+    { id: 'more', label: '更多', icon: '☰' },
+  ],
+
+  /** 「更多」抽屉分组：教学/赛事/个人沿用公共导航配置，其余单独归到「其他」 */
+  MOBILE_MORE_GROUPS: [
+    { title: '教学管理', navId: 'teaching' },
+    { title: '赛事管理', navId: 'events' },
+    { title: '个人工具', navId: 'personal' },
+    { title: '其他', ids: ['ai-assistant', 'knowledge-base', 'settings'] },
+  ],
+
   /** 外链导航项（新标签页打开）的 a 标签属性 */
   navTargetAttrs(item) {
     if (!item?.target) return '';
     return ` target="${this.escapeHTML(item.target)}" rel="${this.escapeHTML(item.rel || 'noopener noreferrer')}"`;
+  },
+
+  /** 在公共导航表里按 id 找项（含二级子项），避免手机端重复维护 href/icon */
+  findNavItem(id) {
+    for (const item of this.navigation) {
+      if (item.id === id) return item;
+      const child = item.children?.find(node => node.id === id);
+      if (child) return child;
+    }
+    return null;
+  },
+
+  /** 手机端底部导航：所有页面统一由这里生成，入口位置/文案只维护一份 */
+  mobileBottomNavHTML(activePage = '') {
+    const tabs = this.MOBILE_NAV.map(entry => {
+      if (entry.id === 'more') {
+        return `<button type="button" class="mobile-tab mobile-more-btn" id="mobileMoreBtn" aria-expanded="false" aria-controls="mobileMoreDrawer">
+          <span class="mobile-tab-icon">${entry.icon}</span><span class="mobile-tab-label">${entry.label}</span>
+        </button>`;
+      }
+      const nav = this.findNavItem(entry.id);
+      if (!nav) return '';
+      const active = nav.id === activePage ? ' active' : '';
+      return `<a class="mobile-tab nav-item${active}" data-page="${nav.id}" href="${nav.href}"${this.navTargetAttrs(nav)}>
+        <span class="mobile-tab-icon">${entry.icon || nav.icon}</span><span class="mobile-tab-label">${entry.label}</span>
+      </a>`;
+    }).join('');
+    return `<nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="手机端主导航">${tabs}</nav>`;
+  },
+
+  /** 「更多」底部抽屉：按分组列出全部模块，权限过滤沿用 GuestPermissions */
+  mobileMoreDrawerHTML() {
+    const visible = GuestPermissions.visibleNavigation();
+    const groups = this.MOBILE_MORE_GROUPS.map(group => {
+      const items = group.navId
+        ? (visible.find(item => item.id === group.navId)?.children || [])
+        : (group.ids || []).map(id => (id === 'settings'
+          ? { id: 'settings', label: '设置', icon: '⚙️', href: 'settings.html?section=personal' }
+          : visible.find(item => item.id === id))).filter(Boolean);
+      if (!items.length) return '';
+      return `<section class="mobile-drawer-group">
+        <div class="mobile-drawer-group-title">${group.title}</div>
+        <div class="mobile-drawer-links">
+          ${items.map(item => `<a class="mobile-drawer-link nav-item" data-page="${item.id}" href="${item.href}"${this.navTargetAttrs(item)}>
+            <span class="mobile-drawer-icon">${item.icon}</span><span>${this.escapeHTML(item.label)}</span>
+          </a>`).join('')}
+        </div>
+      </section>`;
+    }).join('');
+    return `<div class="mobile-more-backdrop" id="mobileMoreBackdrop" hidden></div>
+      <div class="mobile-more-drawer" id="mobileMoreDrawer" role="dialog" aria-modal="true" aria-label="更多模块" hidden>
+        <div class="mobile-more-header">
+          <strong>全部模块</strong>
+          <button type="button" class="mobile-more-close" id="mobileMoreClose" aria-label="关闭更多菜单">✕</button>
+        </div>
+        <div class="mobile-more-body">${groups}</div>
+      </div>`;
   },
 
   getDisplaySettings() {
@@ -225,6 +299,7 @@ const Layout = {
     this.clearLegacySidebarState();
     this.applySidebarState(false);
 
+    const activePage = this.resolvePage(pageName);
     root.innerHTML = `
       <div class="app-layout">
         ${this.sidebarHTML()}
@@ -236,6 +311,8 @@ const Layout = {
           </div>
         </div>
       </div>
+      ${this.mobileBottomNavHTML(activePage)}
+      ${this.mobileMoreDrawerHTML()}
     `;
 
     /* 顶栏是这里重建的：必须立刻用真实登录态重刷一次，
@@ -254,7 +331,6 @@ const Layout = {
     if (event.key === this.DISPLAY_SETTINGS_KEY) this.applyDisplaySettings(root);
     });
 
-    const activePage = this.resolvePage(pageName);
     const activeItem = root.querySelector(`.nav-item[data-page="${activePage}"]`);
     if (activeItem) activeItem.classList.add('active');
   },
@@ -340,29 +416,60 @@ const Layout = {
     const toggle = root.querySelector('#mobileNavToggle');
     const backdrop = root.querySelector('#mobileNavBackdrop');
     const sidebar = root.querySelector('.sidebar');
-    if (!toggle || !sidebar) return;
 
-    const setOpen = open => {
-      document.body.classList.toggle('mobile-nav-open', open);
-      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-      toggle.textContent = open ? '✕' : '☰';
+    if (toggle && sidebar) {
+      const setOpen = open => {
+        document.body.classList.toggle('mobile-nav-open', open);
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        toggle.textContent = open ? '✕' : '☰';
+      };
+
+      toggle.addEventListener('click', event => {
+        event.stopPropagation();
+        setOpen(!document.body.classList.contains('mobile-nav-open'));
+      });
+      if (backdrop) backdrop.addEventListener('click', () => setOpen(false));
+      // 点导航项后自动收起（手机上挡住了内容）
+      sidebar.querySelectorAll('.nav-item, .nav-subitem').forEach(item => {
+        item.addEventListener('click', () => setOpen(false));
+      });
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') setOpen(false);
+      });
+      // 转屏 / 窗口变宽 → 自动收起抽屉
+      window.addEventListener('resize', () => {
+        if (window.innerWidth > 768) setOpen(false);
+      });
+    }
+
+    /* 手机端底部「更多」抽屉：与上面的侧边栏抽屉互不依赖，
+       无权限页没有汉堡按钮时也能正常打开、关闭和跳转。 */
+    const moreBtn = root.querySelector('#mobileMoreBtn');
+    const moreDrawer = root.querySelector('#mobileMoreDrawer');
+    const moreBackdrop = root.querySelector('#mobileMoreBackdrop');
+    const moreClose = root.querySelector('#mobileMoreClose');
+    if (!moreBtn || !moreDrawer) return;
+
+    const setMoreOpen = open => {
+      moreDrawer.hidden = !open;
+      if (moreBackdrop) moreBackdrop.hidden = !open;
+      moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      document.body.classList.toggle('mobile-more-open', open);
     };
-
-    toggle.addEventListener('click', event => {
+    moreBtn.addEventListener('click', event => {
       event.stopPropagation();
-      setOpen(!document.body.classList.contains('mobile-nav-open'));
+      setMoreOpen(moreDrawer.hidden);
     });
-    if (backdrop) backdrop.addEventListener('click', () => setOpen(false));
-    // 点导航项后自动收起（手机上挡住了内容）
-    sidebar.querySelectorAll('.nav-item, .nav-subitem').forEach(item => {
-      item.addEventListener('click', () => setOpen(false));
+    if (moreClose) moreClose.addEventListener('click', () => setMoreOpen(false));
+    if (moreBackdrop) moreBackdrop.addEventListener('click', () => setMoreOpen(false));
+    moreDrawer.querySelectorAll('a').forEach(item => {
+      item.addEventListener('click', () => setMoreOpen(false));
     });
     document.addEventListener('keydown', event => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') setMoreOpen(false);
     });
-    // 转屏 / 窗口变宽 → 自动收起抽屉
     window.addEventListener('resize', () => {
-      if (window.innerWidth > 768) setOpen(false);
+      if (window.innerWidth > 768) setMoreOpen(false);
     });
   },
 
@@ -678,7 +785,11 @@ const GuestPermissions = {
             <a class="btn btn-primary" href="index.html">返回首页</a>
           </div>
         </div>
-      </div>`;
+      </div>
+      ${Layout.mobileBottomNavHTML('')}
+      ${Layout.mobileMoreDrawerHTML()}
+      `;
+    try { Layout.bindMobileNav(app); } catch (error) { /* 忽略 */ }
     /* 无权限页也保留顶栏登录入口，退出后仍可就地重新登录 */
     try {
       if (typeof Auth !== 'undefined' && typeof Auth.refreshTopbar === 'function') Auth.refreshTopbar();

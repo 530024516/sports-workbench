@@ -901,6 +901,27 @@ const SportsKB = {
       this.ui.expanded[id] = !this.isExpanded(id);
     }
     this.updateDetailPanel();
+    if (options.closeMobileTree !== false) this.closeMobileTree();
+  },
+
+  /** 手机端知识体系树：点顶部按钮展开，选中节点后自动收起 */
+  toggleMobileTree() {
+    if (typeof document === 'undefined') return;
+    const page = document.querySelector('.kb-page');
+    if (!page) return;
+    const open = !page.classList.contains('mobile-tree-open');
+    page.classList.toggle('mobile-tree-open', open);
+    const button = page.querySelector('.kb-mobile-tree-toggle');
+    if (button) button.setAttribute('aria-expanded', open ? 'true' : 'false');
+  },
+
+  closeMobileTree() {
+    if (typeof document === 'undefined') return;
+    const page = document.querySelector('.kb-page');
+    if (!page) return;
+    page.classList.remove('mobile-tree-open');
+    const button = page.querySelector('.kb-mobile-tree-toggle');
+    if (button) button.setAttribute('aria-expanded', 'false');
   },
 
   updateDetailPanel() {
@@ -1312,8 +1333,9 @@ const SportsKB = {
           <div class="kb-panel-head">
             <h2>知识体系</h2>
             <button class="kb-btn small" onclick="SportsKB.openAddRootModal()">＋ 新建一册</button>
+            <button type="button" class="kb-btn small kb-mobile-tree-toggle" onclick="SportsKB.toggleMobileTree()">🌳 知识体系 ▾</button>
           </div>
-          <div class="kb-panel-body">
+          <div class="kb-panel-body kb-tree-panel-body">
             <div class="kb-search"><span>🔍</span><input id="kbSearch" value="${this.escapeHTML(this.ui.search)}"
               placeholder="搜知识点、卡片内容" oninput="SportsKB.updateSearch('search', this.value)"></div>
             <div class="kb-tag-row">
