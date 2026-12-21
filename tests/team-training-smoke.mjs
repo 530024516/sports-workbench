@@ -390,6 +390,105 @@ await test('㉓ 归档数量受上限约束，避免云端单例无限膨胀', (
   equal(TeamTraining.state.archives.length, TeamTraining.MAX_ARCHIVES, '新建归档后裁剪到上限');
 });
 
+await test('㉔ 删除本周：只清当前周与对应每日计划，强一致落库并保留归档', async () => {
+  const previousStore = global.Store;
+  const calls = { critical: [], marks: [], confirms: [] };
+  global.Store = {
+    read: key => (key in memory ? memory[key] : null),
+    write: (key, value) => { memory[key] = JSON.parse(JSON.stringify(value)); return value; },
+    writeCritical: async (key, value, options = {}) => {
+      calls.critical.push({ key, value, options });
+      memory[key] = JSON.parse(JSON.stringify(value));
+      return { ok: true, localSaved: true };
+    },
+    markDeletePending: (key, label) => { calls.marks.push({ key, label }); },
+    confirmDeletePending: key => { calls.confirms.push(key); },
+  };
+  try {
+    const state = fresh();
+    const start = state.currentWeekStart;
+    const otherStart = TeamTraining.addDays(start, 7);
+    state.weeks.push({ id: 'W1', weekStart: start, weekEnd: TeamTraining.addDays(start, 6), focus: '本周重点', summary: {}, expectedMinutes: 90, expectedLoad: '中', note: '' });
+    state.weeks.push({ id: 'W2', weekStart: otherStart, weekEnd: TeamTraining.addDays(otherStart, 6), focus: '下周重点', summary: {}, expectedMinutes: 0, expectedLoad: '', note: '' });
+    state.lessons.push(TeamTraining.normalizeLesson({ id: 'L1', date: start, theme: '本周垫球' }));
+    state.lessons.push(TeamTraining.normalizeLesson({ id: 'L2', date: TeamTraining.addDays(start, 2), theme: '本周发球' }));
+    state.lessons.push(TeamTraining.normalizeLesson({ id: 'L3', date: otherStart, theme: '下周训练' }));
+    state.terms.push({ id: 'T1', name: '学期计划', phases: [], assessments: [] });
+    state.players.push(TeamTraining.normalizePlayer({ id: 'S1', name: '小王' }));
+    state.personalLogs.push({ id: 'P1', date: start, content: '个人记录' });
+    state.archives.push({ id: 'A1', title: '历史归档', snapshot: { modules: { weeks: [{ id: 'W1', focus: '归档快照' }] } } });
+
+    await TeamTraining.deleteWeek();
+
+    assert(!state.weeks.some(item => item.id === 'W1'), '当前周记录被删除');
+    assert(state.weeks.some(item => item.id === 'W2'), '其它周不受影响');
+    assert(!state.lessons.some(item => item.id === 'L1' || item.id === 'L2'), '本周每日计划被删除');
+    assert(state.lessons.some(item => item.id === 'L3'), '其它周每日计划保留');
+    equal(state.terms.length, 1, '学期计划保留');
+    equal(state.players.length, 1, '队员档案保留');
+    equal(state.personalLogs.length, 1, '个人训练记录保留');
+    equal(state.archives[0].snapshot.modules.weeks[0].focus, '归档快照', '归档快照保留');
+    equal(calls.critical.length, 1, '删除走一次 writeCritical');
+    equal(calls.critical[0].key, TeamTraining.STORAGE_KEY, '写入键为 pe_team_training_v1');
+    assert(calls.critical[0].options.label.includes('删除'), '写入日志带删除标签');
+    equal(calls.marks.length, 1, '删除时开启旧快照防回灌保护');
+    equal(calls.confirms.length, 1, '云端确认后进入沉降期');
+  } finally {
+    global.Store = previousStore;
+  }
+});
+
+await test('㉕ 取消删除与空周兜底：不触发写入', async () => {
+  fresh();
+  const source = fs.readFileSync(path.join(ROOT, 'js/team-training.js'), 'utf8');
+  assert(/onclick="closeModal\(this\)">取消<\/button>/.test(source), '删除确认框有取消按钮');
+  assert(/删除本周训练计划/.test(source), '删除确认框标题存在');
+  assert(/此操作不可恢复/.test(source), '提示不可恢复');
+  assert(/本周暂无训练计划可删除/.test(source), '空周有兜底提示');
+  let called = false;
+  const original = global.Store.writeCritical;
+  global.Store.writeCritical = () => { called = true; };
+  try {
+    TeamTraining.confirmDeleteWeek();
+    equal(called, false, '空周不会调用强一致写入');
+  } finally {
+    global.Store.writeCritical = original;
+  }
+});
+
+await test('㉖ 单天计划查看：七天 Tab、完整字段与空计划兜底', () => {
+  const state = fresh();
+  const start = state.currentWeekStart;
+  const date = TeamTraining.addDays(start, 1);
+  state.weeks.push({ id: 'W1', weekStart: start, weekEnd: TeamTraining.addDays(start, 6), focus: '本周重点', summary: { '周二': '发球练习' }, expectedMinutes: 180, expectedLoad: '中高', note: '周备注' });
+  state.lessons.push(TeamTraining.normalizeLesson({
+    id: 'L1', date, startTime: '16:00', duration: 90, theme: '下手发球', goal: '成功率 70%',
+    warmup: '动态拉伸', conditioning: '折返跑', scrimmage: '发球接力', cooldown: '放松拉伸',
+    equipment: '排球20个', intensity: '中高', safety: '保持间距', coachNote: '分层安排',
+    technique: [{ name: '下手发球', sets: '20个×2组', format: '两人一组，易犯错误：击球点过低，纠正：抬高击球点' }],
+  }));
+  const info = TeamTraining.weekDayInfo(date);
+  assert(info.hasPlan && info.label === '周二', '周二有计划');
+  equal(TeamTraining.firstPlannedDay(), date, '默认定位到第一天有计划的日期');
+  const html = TeamTraining.dayModalBody(date);
+  TeamTraining.WEEKDAYS.forEach(day => assert(html.includes(day), `Tab 应包含 ${day}`));
+  ['下手发球', '成功率 70%', '动态拉伸', '90 分钟', '中高', '折返跑', '发球接力', '放松拉伸',
+    '排球20个', '保持间距', '分层安排', '20个×2组', '击球点过低', '发球练习', '本周重点', '周备注']
+    .forEach(text => assert(html.includes(text), `单天详情应包含：${text}`));
+
+  const emptyHTML = TeamTraining.dayModalBody(TeamTraining.addDays(start, 6));
+  assert(emptyHTML.includes('该天暂无训练计划'), '无计划日期有兜底提示');
+  assert(emptyHTML.includes('去填写 / 编辑该天'), '无计划日期可去填写');
+
+  const source = fs.readFileSync(path.join(ROOT, 'js/team-training.js'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'css/team-training.css'), 'utf8');
+  assert(/📅 查看单天计划/.test(source), '操作栏有查看单天计划按钮');
+  assert(/🗑️ 删除本周/.test(source), '操作栏有删除本周按钮');
+  assert(/onclick="TeamTraining\.openDayModal\('\$\{date\}'\)"/.test(source), '看板日期标题可点击');
+  assert(/\.tt-day-modal \.modal-body \{[^}]*overflow-y: auto/.test(css), '单天弹窗内容可纵向滚动');
+  assert(/\.btn\.btn-danger/.test(css), '删除按钮有危险样式');
+});
+
 const failed = results.filter(item => !item.ok);
 console.log(`\n${failed.length ? '❌' : '✅'} ${results.length - failed.length}/${results.length} 通过\n`);
 if (failed.length) process.exitCode = 1;

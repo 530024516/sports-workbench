@@ -2543,11 +2543,14 @@ const Store = {
     if (!this._canWriteCloud()) {
       const reason = '游客只能查看数据，修改请先点击右上角登录';
       console.warn(`[Store] ⛔ 重要数据 ${key} 未写入云端：${reason}`);
+      /* ⚠️ 必须先落本地再派发 store:sync：
+         否则页面在 sync 回调里从 Store 读到旧缓存，刚删除的数据立刻"复活"。 */
+      const saved = this.write(key, value, { push: false, allowEmpty, force });
       if (typeof window !== 'undefined' && typeof window.Auth?.notifyGuest === 'function') {
         window.Auth.notifyGuest(reason);
       }
       this._dispatchSync([key], { localWrite: true, cloudConfirmed: false, critical: true });
-      return { ok: false, mode: this.mode, localSaved: true, error: reason, adminRequired: true };
+      return { ok: false, mode: this.mode, localSaved: true, value: saved, error: reason, adminRequired: true };
     }
     /* ⚠️ 时序铁律（用户可能 0.1 秒后按 F5，任何一步都不能排在 fetch 后面）：
      *   ① 先同步落 localStorage（write 内部完成）
@@ -3429,12 +3432,31 @@ const Store = {
       if (entry) this._pendingClearKeys.set(key, entry);
     }
     if (!entry) return false;
-    const limit = entry.confirmedAt ? CLEAR_SETTLE_MS : CLEAR_LOCK_TTL_MS;
+    const limit = entry.ttl || (entry.confirmedAt ? CLEAR_SETTLE_MS : CLEAR_LOCK_TTL_MS);
     if (Date.now() - (entry.confirmedAt || entry.at || 0) > limit) {
       this._clearClearMarker(key);
       return false;
     }
     return true;
+  },
+
+  /**
+   * 删除后的短时保护：挡住「删除前发出、删除后才回来」的旧云端快照。
+   * 与 writeCritical 的 critical 锁配合：锁护到云端确认，标记再护一小段沉降期。
+   */
+  markDeletePending(key, label = '') {
+    this._setClearMarker(key, { at: Date.now(), ttl: 60 * 1000, delete: true, label });
+    console.log(`[Store] 🛡️ ${key} 删除保护已开启（${label || key}）`);
+    return { ok: true };
+  },
+
+  /** 云端已确认删除：把保护切成短沉降期，防止在飞的旧 GET 回灌 */
+  confirmDeletePending(key) {
+    const entry = this._pendingClearKeys.get(key);
+    if (!entry || entry.delete !== true) return { ok: false };
+    this._setClearMarker(key, { ...entry, confirmedAt: Date.now() });
+    console.log(`[Store] ✅ ${key} 删除已云端确认，进入 10 秒沉降期`);
+    return { ok: true };
   },
 
   /** 清空意图落盘：刷新后仍能挡住云端旧数据复活 */

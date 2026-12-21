@@ -19,9 +19,137 @@ const LESSON_COLORS = {
   fitness: 'fitness', ball: 'ball', default: 'default',
 };
 const WEEK_MODES = { odd: '单周', even: '双周' };
+/* 课表持久化键：与 js/data.js / js/store.js / lib/store-schema.js 保持一致 */
+const SCHEDULE_STORAGE_KEY = 'pe_schedule_v1';
+const WEEK_MODE_STORAGE_KEY = 'pe_week_mode';
+let weekModeAutoFallbackDone = false;
 
 // key 格式: 周次::星期::节次
 function lessonKey(mode, day, period) { return mode + '::' + day + '::' + period; }
+
+/* ---------- 云端旧格式兼容：数组 / 嵌套对象 / 无周次前缀的 key 统一转成 周次::星期::节次 ---------- */
+function normalizeDay(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  if (SCHEDULE_DAYS.includes(raw)) return raw;
+  const map = {
+    '星期一': '周一', '星期二': '周二', '星期三': '周三', '星期四': '周四', '星期五': '周五',
+    '一': '周一', '二': '周二', '三': '周三', '四': '周四', '五': '周五',
+    '1': '周一', '2': '周二', '3': '周三', '4': '周四', '5': '周五',
+    mon: '周一', monday: '周一', tue: '周二', tuesday: '周二', wed: '周三', wednesday: '周三',
+    thu: '周四', thursday: '周四', fri: '周五', friday: '周五',
+  };
+  return map[raw] || map[raw.toLowerCase()] || '';
+}
+
+function normalizePeriod(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  if (SCHEDULE_PERIODS.includes(raw)) return raw;
+  const match = raw.match(/(\d+)/);
+  if (!match) return '';
+  const number = Number(match[1]);
+  return number >= 1 && number <= SCHEDULE_PERIODS.length ? `第${number}节` : '';
+}
+
+function normalizeWeekMode(value) {
+  const raw = String(value ?? '').trim().toLowerCase();
+  if (['even', 'double', '双周', '双', '2'].includes(raw)) return 'even';
+  return 'odd';
+}
+
+function normalizeLesson(value) {
+  if (!value || typeof value !== 'object') {
+    return { class: '', content: String(value ?? ''), location: '', type: 'default' };
+  }
+  return {
+    class: value.class ?? value.className ?? value.班级 ?? '',
+    content: value.content ?? value.courseName ?? value.title ?? value.name ?? '',
+    location: value.location ?? value.place ?? value.地点 ?? '',
+    type: value.type ?? value.lessonType ?? 'default',
+  };
+}
+
+function normalizeScheduleData(raw) {
+  const result = {};
+  if (!raw) return result;
+  const put = (mode, day, period, lesson) => {
+    const normalizedDay = normalizeDay(day);
+    const normalizedPeriod = normalizePeriod(period);
+    if (!normalizedDay || !normalizedPeriod) return;
+    result[lessonKey(mode, normalizedDay, normalizedPeriod)] = normalizeLesson(lesson);
+  };
+
+  /* ① 数组格式：[{ weekType, day, period, courseName, class, ... }] */
+  if (Array.isArray(raw)) {
+    raw.forEach(item => {
+      if (!item || typeof item !== 'object') return;
+      put(normalizeWeekMode(item.weekType ?? item.mode ?? item.week ?? item.周次),
+        item.day ?? item.dayName ?? item.weekday ?? item.星期,
+        item.period ?? item.section ?? item.节次, item);
+    });
+    return result;
+  }
+  if (typeof raw !== 'object') return result;
+
+  /* ② 对象格式：{ "odd::周一::第1节": {...} } / { odd: { 周一: { 第1节: {...} } } } / 旧版无周次 key */
+  Object.entries(raw).forEach(([key, value]) => {
+    if (/^(odd|even|single|double|单周|双周)$/i.test(key)) {
+      const mode = normalizeWeekMode(key);
+      Object.entries(value && typeof value === 'object' ? value : {}).forEach(([day, periods]) => {
+        if (Array.isArray(periods)) {
+          periods.forEach(item => put(mode, day, item?.period ?? item?.section, item));
+          return;
+        }
+        Object.entries(periods && typeof periods === 'object' ? periods : {})
+          .forEach(([period, lesson]) => put(mode, day, period, lesson));
+      });
+      return;
+    }
+    if (key.includes('::')) {
+      const [modePart, dayPart, periodPart] = key.split('::');
+      put(normalizeWeekMode(modePart), dayPart, periodPart, value);
+      return;
+    }
+    /* 旧版 key：周一::第1节 已被上面接住；这里兜底「周一第1节」这类紧凑写法 */
+    const match = String(key).match(/(周[一二三四五1-5]|星期[一二三四五]|mon|tue|wed|thu|fri)/i);
+    if (match) put('odd', match[1], key, value);
+  });
+  return result;
+}
+
+function logScheduleDiagnostics(raw, normalized) {
+  const rawCount = Array.isArray(raw) ? raw.length
+    : (raw && typeof raw === 'object' ? Object.keys(raw).length : 0);
+  const otherMode = currentWeekMode === 'odd' ? 'even' : 'odd';
+  const countOf = mode => Object.keys(normalized).filter(key => key.startsWith(mode + '::')).length;
+  console.info('[本周课表] 诊断', {
+    storeKey: SCHEDULE_STORAGE_KEY,
+    weekModeKey: WEEK_MODE_STORAGE_KEY,
+    rawCount,
+    normalizedCount: Object.keys(normalized).length,
+    weekMode: currentWeekMode,
+    visibleCount: countOf(currentWeekMode),
+    otherWeekCount: countOf(otherMode),
+    rawSample: rawCount ? (Array.isArray(raw) ? raw[0] : Object.entries(raw)[0]) : null,
+  });
+}
+
+/** 云端只有单周数据而本地模式停在双周时，首次加载自动切到有数据的那周 */
+function maybeFallbackWeekMode() {
+  if (weekModeAutoFallbackDone) return;
+  weekModeAutoFallbackDone = true;
+  const countOf = mode => Object.keys(scheduleData).filter(key => key.startsWith(mode + '::')).length;
+  const otherMode = currentWeekMode === 'odd' ? 'even' : 'odd';
+  if (countOf(currentWeekMode) === 0 && countOf(otherMode) > 0) {
+    console.info(`[本周课表] 当前 ${currentWeekMode} 周没有课程，自动切换到有 ${countOf(otherMode)} 节课的 ${otherMode} 周`);
+    currentWeekMode = otherMode;
+    DB.setWeekMode(otherMode);
+    document.querySelectorAll('.week-btn').forEach(button => {
+      button.classList.toggle('active', button.textContent === WEEK_MODES[otherMode]);
+    });
+  }
+}
 
 function getWeekDates() {
   const today = new Date();
@@ -48,9 +176,11 @@ const todayDayName = todayDow >= 1 && todayDow <= 5 ? SCHEDULE_DAYS[todayDow - 1
 
 let pendingLessons = lessonPlans.filter(p => p.status === '待上课');
 
-let scheduleData = DB.getSchedule();
+const rawScheduleAtBoot = DB.getSchedule();
+let scheduleData = normalizeScheduleData(rawScheduleAtBoot);
 let todos = DB.getTodos();
 let currentWeekMode = DB.getWeekMode();
+logScheduleDiagnostics(rawScheduleAtBoot, scheduleData);
 
 /** 重新从 DB 取数（Store 就绪 / 云端同步完成后调用） */
 function refreshDashboardData() {
@@ -58,9 +188,12 @@ function refreshDashboardData() {
   fitnessRecords = DB.getFitnessRecords();
   lessonPlans = DB.getLessonPlans();
   pendingLessons = lessonPlans.filter(p => p.status === '待上课');
-  scheduleData = DB.getSchedule();
-  todos = DB.getTodos();
+  const rawSchedule = DB.getSchedule();
+  scheduleData = normalizeScheduleData(rawSchedule);
+  logScheduleDiagnostics(rawSchedule, scheduleData);
   currentWeekMode = DB.getWeekMode();
+  maybeFallbackWeekMode();
+  todos = DB.getTodos();
 }
 
 /** 只刷新统计数字与欢迎语里的数字，不重建 DOM（避免打断用户操作） */
@@ -187,11 +320,16 @@ content.innerHTML = `
   </div>
 `;
 
-/* 游客首页：默认只显示欢迎语；仅 showHomeStats=true 时展示统计数字与最近数据 */
+/* 游客首页：隐藏统计数字与图表，但保留本周课表（它不是统计数据） */
 if (!GuestPermissions.can('homeStats')) {
   const greeting = document.getElementById('dashboardGreeting');
   if (greeting?.nextElementSibling?.tagName === 'P') greeting.nextElementSibling.style.display = 'none';
-  content.querySelectorAll('.grid').forEach(node => { node.style.display = 'none'; });
+  content.querySelectorAll('.grid').forEach(node => {
+    if (node.querySelector('#scheduleGrid')) return;   // 课表所在 grid 保持可见
+    node.style.display = 'none';
+  });
+  const todoCard = document.getElementById('todoList')?.closest('.card');
+  if (todoCard) todoCard.style.display = 'none';
 }
 
 // ==================== 周课表 ====================
@@ -239,6 +377,7 @@ function renderSchedule() {
 // 单双周切换
 function switchWeekMode(mode) {
   currentWeekMode = mode;
+  weekModeAutoFallbackDone = true;   // 用户已手动选择，不再自动切换
   DB.setWeekMode(mode);
   // 更新按钮状态
   document.querySelectorAll('.week-btn').forEach(btn => {

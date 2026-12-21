@@ -33,6 +33,7 @@ const TeamTraining = {
   editingPersonalId: null,
   aiDraft: null,
   drawerPlayerId: null,
+  dayModalDate: null,
 
   /* ============================ 基础工具 ============================ */
 
@@ -274,13 +275,24 @@ const TeamTraining = {
     }
   },
 
-  /** 重要操作（导入 / 恢复归档）：等待云端确认后再提示成功 */
-  async saveCritical() {
+  /**
+   * 重要操作（导入 / 恢复归档 / 删除周）：等待云端确认后再提示成功。
+   * markDelete=true 时仿照知识库删除保护：写入后开启旧快照防回灌，确认后转沉降期。
+   */
+  async saveCritical(label = '校队训练计划', markDelete = false) {
     try {
       if (typeof Store === 'undefined' || !Store || typeof Store.writeCritical !== 'function') {
         return { ok: this.save(), localSaved: true };
       }
-      const result = await Store.writeCritical(this.STORAGE_KEY, this.state, { label: '校队训练计划' });
+      const pending = Store.writeCritical(this.STORAGE_KEY, this.state, { label });
+      /* 必须在 write() 之后设标记：write() 会清掉旧的 clear/delete 标记 */
+      if (markDelete && typeof Store.markDeletePending === 'function') {
+        Store.markDeletePending(this.STORAGE_KEY, label);
+      }
+      const result = await pending;
+      if (markDelete && result?.ok !== false && typeof Store.confirmDeletePending === 'function') {
+        Store.confirmDeletePending(this.STORAGE_KEY);
+      }
       if (!result?.ok) {
         console.error('[校队训练] /api/data 云端确认失败：', result?.error || '未知错误');
         this.logDataError('POST', result?.error);
@@ -805,8 +817,10 @@ const TeamTraining = {
           <button class="btn btn-secondary" onclick="TeamTraining.generateBlankWeek()">一键生成空白周</button>
           <button class="btn btn-secondary" onclick="TeamTraining.copyWeekNext()">复制到下一周</button>
           <button class="btn btn-secondary" onclick="TeamTraining.summarizeWeekFromLessons()">从课时计划汇总</button>
+          <button class="btn btn-secondary" onclick="TeamTraining.openDayModal()">📅 查看单天计划</button>
           <button class="btn btn-secondary" onclick="TeamTraining.exportDialog('week')">⬇️ 导出周计划</button>
           <button class="btn btn-ghost" onclick="TeamTraining.archiveWeek()">归档本周</button>
+          <button class="btn btn-danger" onclick="TeamTraining.confirmDeleteWeek()">🗑️ 删除本周</button>
         </div>
       </div>
       <div class="tt-card">
@@ -816,18 +830,236 @@ const TeamTraining = {
             const date = this.addDays(weekStart, index);
             const dayLessons = lessons.filter(item => item.date === date);
             const summary = week?.summary?.[label] || '';
+            const hasPlan = Boolean(summary || dayLessons.length);
             return `<div class="tt-day">
-              <strong>${label} · ${this.escapeHTML(date.slice(5))}</strong>
+              <strong><button type="button" class="tt-day-title" onclick="TeamTraining.openDayModal('${date}')" title="查看该天完整计划">${label} · ${this.escapeHTML(date.slice(5))}</button></strong>
+              ${hasPlan ? '<span class="tt-tag">有计划</span>' : ''}
               ${summary ? `<p>${this.escapeHTML(summary)}</p>` : ''}
               ${dayLessons.map(item => `<p>${this.escapeHTML(item.theme || '未命名训练')} · ${item.duration}分</p>
                 <span class="tt-tag ${item.status === '已完成' ? 'done' : ''}">${this.escapeHTML(item.status)}</span>`).join('')}
-              ${!summary && !dayLessons.length ? '<p>暂无安排</p>' : ''}
+              ${!hasPlan ? '<p>暂无安排</p>' : ''}
             </div>`;
           }).join('')}
         </div>
         <p class="tt-hint">${lessons.length ? `本周共 ${lessons.length} 条课时计划。` : '暂无本周计划，可手动新建课时计划、点击【从课时计划汇总】或用 AI 生成。'}</p>
       </div>
     `;
+  },
+
+  /* ---------- 单天计划查看 ---------- */
+
+  weekDayInfo(date) {
+    const start = this.state.currentWeekStart;
+    const index = this.WEEKDAYS.findIndex((_, i) => this.addDays(start, i) === date);
+    const label = index >= 0 ? this.WEEKDAYS[index] : '';
+    const week = this.weekRecord(start);
+    const summary = week?.summary?.[label] || '';
+    const lessons = this.state.lessons.filter(item => item.date === date);
+    return { label, summary, lessons, week, hasPlan: Boolean(summary || lessons.length) };
+  },
+
+  firstPlannedDay() {
+    const start = this.state.currentWeekStart;
+    for (let index = 0; index < 7; index += 1) {
+      const date = this.addDays(start, index);
+      if (this.weekDayInfo(date).hasPlan) return date;
+    }
+    return start;
+  },
+
+  dayField(label, value) {
+    const text = String(value ?? '').trim();
+    if (!text) return '';
+    return `<div class="tt-day-field"><dt>${this.escapeHTML(label)}</dt><dd>${this.escapeHTML(text)}</dd></div>`;
+  },
+
+  dayTechniqueHTML(lessons) {
+    const rows = [];
+    lessons.forEach(lesson => this.arr(lesson?.technique).forEach(item => {
+      rows.push({ theme: lesson?.theme || '', name: item?.name || '', sets: item?.sets || '', format: item?.format || '' });
+    }));
+    if (!rows.length) return '';
+    return `<div class="tt-day-field"><dt>做法与组织 / 分层安排 / 易犯错误</dt><dd>
+      <table class="tt-table tt-day-tech"><thead><tr><th>动作</th><th>组数 / 次数</th><th>组织形式与纠正</th></tr></thead>
+      <tbody>${rows.map(row => `<tr>
+        <td>${this.escapeHTML(row.name)}</td>
+        <td>${this.escapeHTML(row.sets)}</td>
+        <td>${this.escapeHTML(row.format)}</td>
+      </tr>`).join('')}</tbody></table>
+    </dd></div>`;
+  },
+
+  dayModalBody(date) {
+    const info = this.weekDayInfo(date);
+    const label = info.label || '该天';
+    const tabs = `<div class="tt-day-tabs">${this.WEEKDAYS.map((day, index) => {
+      const dayDate = this.addDays(this.state.currentWeekStart, index);
+      const hasPlan = this.weekDayInfo(dayDate).hasPlan;
+      return `<button type="button" class="tt-day-tab ${dayDate === date ? 'active' : ''}"
+        onclick="TeamTraining.switchDay('${dayDate}')">${day}<small>${this.escapeHTML(dayDate.slice(5))}</small>${hasPlan ? '<i title="有计划"></i>' : ''}</button>`;
+    }).join('')}</div>`;
+
+    if (!info.hasPlan) {
+      return `${tabs}<div class="tt-day-empty">
+        <div class="tt-empty">该天暂无训练计划</div>
+        <div class="tt-toolbar" style="margin-top:12px;">
+          <button class="btn btn-primary" onclick="TeamTraining.editDayFromModal()">去填写 / 编辑该天</button>
+        </div>
+      </div>`;
+    }
+
+    const weekFields = `<dl class="tt-day-fields">
+      ${this.dayField('内容摘要', info.summary)}
+      ${this.dayField('本周重点', info.week?.focus)}
+      ${this.dayField('预计总时长', info.week?.expectedMinutes ? `${info.week.expectedMinutes} 分钟` : '')}
+      ${this.dayField('预计负荷', info.week?.expectedLoad)}
+      ${this.dayField('本周备注', info.week?.note)}
+    </dl>`;
+    const lessonFields = info.lessons.map((lesson, index) => `
+      <div class="tt-day-lesson">
+        ${info.lessons.length > 1 ? `<h4>${index + 1}. ${this.escapeHTML(lesson.theme || '未命名训练')}${lesson.startTime ? `（${this.escapeHTML(lesson.startTime)}）` : ''}</h4>` : ''}
+        <dl class="tt-day-fields">
+          ${this.dayField('训练主题', lesson.theme)}
+          ${this.dayField('训练目标 / 重点', lesson.goal)}
+          ${this.dayField('热身活动', lesson.warmup)}
+          ${this.dayField('预计时长', lesson.duration ? `${lesson.duration} 分钟` : '')}
+          ${this.dayField('负荷强度', lesson.intensity)}
+          ${this.dayField('体能与灵敏', lesson.conditioning)}
+          ${this.dayField('对抗或比赛环节', lesson.scrimmage)}
+          ${this.dayField('恢复安排', lesson.cooldown)}
+          ${this.dayField('器材场地', lesson.equipment)}
+          ${this.dayField('安全提示', lesson.safety)}
+          ${this.dayField('口诀 / 口令', lesson.chant)}
+          ${this.dayField('备注', lesson.coachNote)}
+          ${this.dayField('状态', lesson.status)}
+        </dl>
+        ${this.dayTechniqueHTML([lesson])}
+      </div>`).join('');
+
+    return `${tabs}<div class="tt-day-detail">
+      <h3>${this.escapeHTML(label)} · ${this.escapeHTML(date.slice(5))}</h3>
+      ${weekFields}${lessonFields}
+    </div>`;
+  },
+
+  closeDayModal() {
+    if (typeof document === 'undefined') return;
+    const overlays = document.querySelectorAll('.tt-day-modal');
+    const last = overlays[overlays.length - 1];
+    if (!last) return;
+    last.classList.remove('show');
+    setTimeout(() => last.remove(), 300);
+  },
+
+  openDayModal(date) {
+    const start = this.state.currentWeekStart;
+    const valid = this.WEEKDAYS.some((_, index) => this.addDays(start, index) === date);
+    const target = valid ? date : this.firstPlannedDay();
+    this.dayModalDate = target;
+    this.closeDayModal();
+    const footer = `<button class="btn btn-secondary" onclick="TeamTraining.closeDayModal()">关闭</button>
+      <button class="btn btn-ghost" onclick="TeamTraining.printDay()">🖨️ 打印当天</button>
+      <button class="btn btn-primary" onclick="TeamTraining.editDayFromModal()">✏️ 编辑该天</button>`;
+    if (typeof showModal === 'function') {
+      showModal('📅 单天训练计划', this.dayModalBody(target), footer, 'tt-day-modal');
+    }
+  },
+
+  switchDay(date) {
+    this.dayModalDate = date;
+    if (typeof document === 'undefined') return;
+    const body = document.querySelector('.tt-day-modal .modal-body');
+    if (body) {
+      body.innerHTML = this.dayModalBody(date);
+      return;
+    }
+    this.openDayModal(date);
+  },
+
+  editDayFromModal() {
+    const date = this.dayModalDate;
+    this.closeDayModal();
+    this.section = 'lesson';
+    this.render();
+    if (typeof document !== 'undefined') {
+      const lesson = this.state.lessons.find(item => item.date === date);
+      if (lesson) this.editLesson(lesson.id);
+      else {
+        const input = document.getElementById('ttLessonDate');
+        if (input) input.value = date;
+      }
+    }
+  },
+
+  printDay() {
+    const date = this.dayModalDate;
+    const info = this.weekDayInfo(date);
+    const bodyOf = doc => (String(doc).match(/<body[^>]*>([\s\S]*)<\/body>/i) || [])[1] || String(doc);
+    const bodies = info.lessons.map(item => bodyOf(this.buildLessonHTML(item))).join('<div class="tt-print-break"></div>');
+    const body = bodies || `<h1>${this.escapeHTML(this.state.teamName)} · 单天训练计划</h1>
+      <p>${this.escapeHTML(info.label || '该天')} · ${this.escapeHTML(date)}：该天暂无训练计划</p>`;
+    const html = this.exportDocument(`${date} 单天训练计划`, body);
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+      const win = window.open('', '_blank');
+      if (win) {
+        win.document.write(html);
+        win.document.close();
+        setTimeout(() => win.print(), 300);
+        return;
+      }
+    }
+    if (typeof showToast === 'function') showToast('浏览器拦截了打印窗口，请允许弹出窗口后重试。', 'error');
+  },
+
+  /* ---------- 删除本周 ---------- */
+
+  confirmDeleteWeek() {
+    const start = this.state.currentWeekStart;
+    const end = this.addDays(start, 6);
+    const week = this.weekRecord(start);
+    const lessons = this.state.lessons.filter(item => item.date >= start && item.date <= end);
+    if (!week && !lessons.length) {
+      if (typeof showToast === 'function') showToast('本周暂无训练计划可删除。', 'error');
+      return;
+    }
+    const body = `<div class="tt-delete-hint">
+      <p>确定要删除当前周（第 ${this.weekNumber(start)} 周 · ${this.escapeHTML(start)} 至 ${this.escapeHTML(end)}）的训练计划吗？</p>
+      <p>本周周计划（${week ? 1 : 0} 条）和对应的每日课时计划（${lessons.length} 条）将被清空，<strong>此操作不可恢复</strong>。</p>
+      <p class="tt-hint">其他周、学期计划、队员档案、个人训练记录与归档快照不受影响。</p>
+    </div>`;
+    const footer = `<button class="btn btn-secondary" onclick="closeModal(this)">取消</button>
+      <button class="btn btn-danger" onclick="TeamTraining.deleteWeek()">确定删除</button>`;
+    if (typeof showModal === 'function') {
+      showModal('删除本周训练计划', body, footer, 'tt-delete-week-modal');
+    } else if (typeof window !== 'undefined' && window.confirm && window.confirm(body.replace(/<[^>]+>/g, ''))) {
+      this.deleteWeek();
+    }
+  },
+
+  async deleteWeek() {
+    if (typeof document !== 'undefined') {
+      const overlay = document.querySelector('.tt-delete-week-modal');
+      if (overlay) {
+        overlay.classList.remove('show');
+        setTimeout(() => overlay.remove(), 300);
+      }
+    }
+    const start = this.state.currentWeekStart;
+    const end = this.addDays(start, 6);
+    const beforeWeeks = this.state.weeks.length;
+    const beforeLessons = this.state.lessons.length;
+    /* 只删本周：其他周、学期、队员、个人记录与归档快照都不动 */
+    this.state.weeks = this.state.weeks.filter(item => item.weekStart !== start);
+    this.state.lessons = this.state.lessons.filter(item => item.date < start || item.date > end);
+    const removedWeeks = beforeWeeks - this.state.weeks.length;
+    const removedLessons = beforeLessons - this.state.lessons.length;
+    const result = await this.saveCritical('校队周计划删除', true);
+    console.info(`[校队训练] 删除周计划 ${start} ~ ${end}：周记录 ${removedWeeks} 条 / 每日课时 ${removedLessons} 条；`
+      + `已写入 ${this.STORAGE_KEY}（${result?.ok === false ? '本机待补传' : '云端确认'}）`);
+    this.render();
+    if (typeof showToast === 'function') {
+      showToast(result?.ok === false ? '本周计划已删除并保存在本机，云端同步稍后自动重试。' : '本周训练计划已删除。');
+    }
   },
 
   changeWeek(delta) {

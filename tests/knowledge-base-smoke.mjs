@@ -13,6 +13,9 @@ const AIAssistant = require(path.join(ROOT, 'js/ai-assistant.js'));
 const STORE_SOURCE = fs.readFileSync(path.join(ROOT, 'js/store.js'), 'utf8');
 const LAYOUT_SOURCE = fs.readFileSync(path.join(ROOT, 'js/layout.js'), 'utf8');
 const KB_SOURCE = fs.readFileSync(path.join(ROOT, 'js/knowledge-base.js'), 'utf8');
+const DASHBOARD_SOURCE = fs.readFileSync(path.join(ROOT, 'js/dashboard.js'), 'utf8');
+const DATA_SOURCE = fs.readFileSync(path.join(ROOT, 'js/data.js'), 'utf8');
+const SCHEMA_SOURCE = fs.readFileSync(path.join(ROOT, 'lib/store-schema.js'), 'utf8');
 const AI_SOURCE = fs.readFileSync(path.join(ROOT, 'js/ai-assistant.js'), 'utf8');
 const FITNESS_SOURCE = fs.readFileSync(path.join(ROOT, 'js/fitness.js'), 'utf8');
 const TEAM_SOURCE = fs.readFileSync(path.join(ROOT, 'js/team-training.js'), 'utf8');
@@ -39,10 +42,20 @@ function includes(text, word, message) { assert(String(text).includes(word), mes
 let memory = {};
 let savedLesson = null;
 let aiRequestType = '';
+let storeCalls = { write: [], writeCritical: [], marks: [], confirms: [] };
 global.Store = {
   read: key => (key in memory ? memory[key] : null),
-  write: (key, value) => { memory[key] = JSON.parse(JSON.stringify(value)); },
-  writeCritical: async (key, value) => { memory[key] = JSON.parse(JSON.stringify(value)); return { ok: true }; },
+  write: (key, value) => {
+    storeCalls.write.push({ key, value });
+    memory[key] = JSON.parse(JSON.stringify(value));
+  },
+  writeCritical: async (key, value, options = {}) => {
+    storeCalls.writeCritical.push({ key, value, options });
+    memory[key] = JSON.parse(JSON.stringify(value));
+    return { ok: true };
+  },
+  markDeletePending: (key, label) => { storeCalls.marks.push({ key, label }); },
+  confirmDeletePending: key => { storeCalls.confirms.push(key); },
   onReady: () => () => {},
 };
 global.window = { confirm: () => true, location: { href: '' } };
@@ -98,6 +111,7 @@ function fresh() {
   memory = {};
   savedLesson = null;
   aiRequestType = '';
+  storeCalls = { write: [], writeCritical: [], marks: [], confirms: [] };
   SportsKB.state = SportsKB.defaults();
   SportsKB.ui.selectedNode = null;
   SportsKB.ui.expanded = {};
@@ -455,6 +469,45 @@ await test('⑩ 工作手册：新建、截止日期与近期要办', () => {
   assert(achievement.achievementCategory === '校队成果' && achievement.image.startsWith('data:image/'), '成果字段与证书图片保留');
 });
 
+await test('⑩-b 删除节点/卡片/手册：主数据移除并强一致落库', async () => {
+  const state = fresh();
+  mockInputs();
+  const node = state.nodes[0];
+  SportsKB.deleteNode(node.id);
+  assert(!state.nodes.some(item => item.id === node.id), '节点已从主数据删除');
+
+  const card = state.cards[0];
+  SportsKB.deleteCard(card.id);
+  assert(!state.cards.some(item => item.id === card.id), '卡片已从主数据删除');
+
+  const manual = state.manual[0];
+  SportsKB.deleteManual(manual.id);
+  assert(!state.manual.some(item => item.id === manual.id), '手册条目已从主数据删除');
+
+  const criticalWrites = storeCalls.writeCritical.filter(call => call.key === SportsKB.STORAGE_KEY);
+  equal(criticalWrites.length, 3, '三次删除都应走 writeCritical 强一致写入');
+  assert(criticalWrites.every(call => call.options?.label), '删除写入应带标签便于排障');
+  equal(storeCalls.marks.length, 3, '删除时应开启旧快照防回灌保护');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  equal(storeCalls.confirms.length, 3, '云端确认后应切到短沉降期');
+
+  const stored = global.Store.read(SportsKB.STORAGE_KEY, {});
+  assert(!stored.nodes.some(item => item.id === node.id)
+    && !stored.cards.some(item => item.id === card.id)
+    && !stored.manual.some(item => item.id === manual.id), '删除结果已写入持久化数据');
+});
+
+await test('⑩-c 清空全部知识库：显式 allowEmpty 不被空数据保护拦截', () => {
+  const state = fresh();
+  state.nodes = [];
+  state.cards = [];
+  state.checks = [];
+  state.manual = [];
+  assert(SportsKB.save({ critical: true, delete: true, label: '清空知识库' }), '清空保存应成功');
+  const last = storeCalls.writeCritical.filter(call => call.key === SportsKB.STORAGE_KEY).pop();
+  assert(last && last.options.allowEmpty === true, '清空全部必须显式声明 allowEmpty');
+});
+
 await test('⑪ AI 助手知识库胶囊检索新模块', () => {
   const state = fresh();
   memory[SportsKB.STORAGE_KEY] = JSON.parse(JSON.stringify(state));
@@ -673,6 +726,19 @@ await test('⑲ 游客权限：键配置、schema 映射、页面守卫与设置
   includes(SETTINGS_SOURCE, 'renderGuestPermissions', '游客权限面板存在');
   includes(SETTINGS_SOURCE, "Store.writeCritical('pe_guest_permissions_v1'", '保存走强一致云端写入');
   includes(SETTINGS_SOURCE, 'resetGuestPermissions', '恢复默认按钮存在');
+});
+
+await test('⑳ 首页本周课表：键配置、旧格式兼容与诊断', () => {
+  includes(STORE_SOURCE, "'pe_schedule_v1'", '课表键在 STORE_KEYS 中');
+  includes(STORE_SOURCE, "'pe_week_mode'", '单双周键在 STORE_KEYS 中');
+  includes(SCHEMA_SOURCE, "pe_schedule_v1: {", '课表键已映射到 store-schema');
+  includes(SCHEMA_SOURCE, "table: 'course_schedule'", '课表映射到 course_schedule 表');
+  includes(SCHEMA_SOURCE, "pe_week_mode: {", '单双周键已映射到 store-schema');
+  includes(DATA_SOURCE, 'normalizeScheduleData', '数据层统一兼容旧课表格式');
+  includes(DATA_SOURCE, 'courseName', '兼容数组格式的 courseName 字段');
+  includes(DASHBOARD_SOURCE, 'logScheduleDiagnostics', '首页打印课表读取/转换诊断');
+  includes(DASHBOARD_SOURCE, 'maybeFallbackWeekMode', '单双周无数据时自动回退到有数据的一周');
+  includes(DASHBOARD_SOURCE, "if (node.querySelector('#scheduleGrid')) return", '游客态不隐藏课表');
 });
 
 const failed = results.filter(item => !item.ok);

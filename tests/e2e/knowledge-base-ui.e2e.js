@@ -1073,6 +1073,44 @@ async function saveManual(page) {
   }), rootState.id);
   assert(Object.values(persisted).every(Boolean), `刷新后数据丢失：${JSON.stringify(persisted)}`);
 
+  // 删除后强一致落库：刷新不应恢复
+  await page.evaluate(() => {
+    window.__kbDeleteWrites = [];
+    const original = Store.writeCritical.bind(Store);
+    Store.writeCritical = (key, value, options) => {
+      window.__kbDeleteWrites.push({ key, options });
+      return original(key, value, options);
+    };
+    window.confirm = () => true;
+  });
+  const deleted = await page.evaluate(() => {
+    const card = SportsKB.state.cards.find(item => item.title === '浏览器测试卡片');
+    const manual = SportsKB.state.manual.find(item => item.title === '浏览器测试清单');
+    SportsKB.deleteCard(card.id);
+    SportsKB.deleteManual(manual.id);
+    return { cardId: card.id, manualId: manual.id };
+  });
+  const deleteWrites = await page.evaluate(() => window.__kbDeleteWrites);
+  assert(deleteWrites.length === 2 && deleteWrites.every(item => item.key === 'pe_sports_kb_v1' && item.options?.label),
+    `删除未走强一致写入：${JSON.stringify(deleteWrites)}`);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const beforeReload = await page.evaluate(ids => ({
+    card: SportsKB.state.cards.some(item => item.id === ids.cardId),
+    manual: SportsKB.state.manual.some(item => item.id === ids.manualId),
+    rawCardCount: JSON.parse(localStorage.getItem('pe_sports_kb_v1') || '{}').cards?.length,
+  }), deleted);
+  assert(!beforeReload.card && !beforeReload.manual, `删除后内存数据未移除：${JSON.stringify(beforeReload)}`);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.SportsKB && document.querySelector('.kb-page'));
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const afterDelete = await page.evaluate(ids => ({
+    card: SportsKB.state.cards.some(item => item.id === ids.cardId),
+    manual: SportsKB.state.manual.some(item => item.id === ids.manualId),
+    rawCardCount: JSON.parse(localStorage.getItem('pe_sports_kb_v1') || '{}').cards?.length,
+    rawManualCount: JSON.parse(localStorage.getItem('pe_sports_kb_v1') || '{}').manual?.length,
+  }), deleted);
+  assert(!afterDelete.card && !afterDelete.manual, `删除后刷新又被恢复：${JSON.stringify(afterDelete)}`);
+
   // 导出知识包（不抛错即可，下载由浏览器处理）
   const exportOk = await page.evaluate(() => {
     try { SportsKB.exportPackage(); return true; } catch (error) { return false; }

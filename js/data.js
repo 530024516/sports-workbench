@@ -86,6 +86,86 @@ function getFitnessScoreThresholds(testType, gender) {
 
 const WEEK_MODE_KEY = 'pe_week_mode';
 
+/* 课表旧格式兼容：云端可能返回数组（weekType/day/period/courseName…）或按星期/节次嵌套的对象。
+   统一转换成「周次::星期::节次」键，避免首页因为字段不匹配显示空白。 */
+const SCHEDULE_DAY_NAMES = ['周一', '周二', '周三', '周四', '周五'];
+function normalizeScheduleDay(value) {
+  const raw = String(value ?? '').trim();
+  if (SCHEDULE_DAY_NAMES.includes(raw)) return raw;
+  const map = {
+    '星期一': '周一', '星期二': '周二', '星期三': '周三', '星期四': '周四', '星期五': '周五',
+    '一': '周一', '二': '周二', '三': '周三', '四': '周四', '五': '周五',
+    '1': '周一', '2': '周二', '3': '周三', '4': '周四', '5': '周五',
+    mon: '周一', monday: '周一', tue: '周二', tuesday: '周二', wed: '周三', wednesday: '周三',
+    thu: '周四', thursday: '周四', fri: '周五', friday: '周五',
+  };
+  return map[raw] || map[raw.toLowerCase()] || '';
+}
+function normalizeSchedulePeriod(value) {
+  const raw = String(value ?? '').trim();
+  const match = raw.match(/(\d+)/);
+  if (!match) return '';
+  const number = Number(match[1]);
+  return number >= 1 && number <= 8 ? `第${number}节` : '';
+}
+function normalizeScheduleMode(value) {
+  const raw = String(value ?? '').trim().toLowerCase();
+  return ['even', 'double', '双周', '双', '2'].includes(raw) ? 'even' : 'odd';
+}
+function normalizeScheduleLesson(value) {
+  if (!value || typeof value !== 'object') {
+    return { class: '', content: String(value ?? ''), location: '', type: 'default' };
+  }
+  return {
+    class: value.class ?? value.className ?? value.班级 ?? '',
+    content: value.content ?? value.courseName ?? value.title ?? value.name ?? '',
+    location: value.location ?? value.place ?? value.地点 ?? '',
+    type: value.type ?? value.lessonType ?? 'default',
+  };
+}
+function normalizeScheduleData(raw) {
+  const result = {};
+  if (!raw) return result;
+  const put = (mode, day, period, lesson) => {
+    const normalizedDay = normalizeScheduleDay(day);
+    const normalizedPeriod = normalizeSchedulePeriod(period);
+    if (!normalizedDay || !normalizedPeriod) return;
+    result[`${mode}::${normalizedDay}::${normalizedPeriod}`] = normalizeScheduleLesson(lesson);
+  };
+  if (Array.isArray(raw)) {
+    raw.forEach(item => {
+      if (!item || typeof item !== 'object') return;
+      put(normalizeScheduleMode(item.weekType ?? item.mode ?? item.week ?? item.周次),
+        item.day ?? item.dayName ?? item.weekday ?? item.星期,
+        item.period ?? item.section ?? item.节次, item);
+    });
+    return result;
+  }
+  if (typeof raw !== 'object') return result;
+  Object.entries(raw).forEach(([key, value]) => {
+    if (/^(odd|even|single|double|单周|双周)$/i.test(key)) {
+      const mode = normalizeScheduleMode(key);
+      Object.entries(value && typeof value === 'object' ? value : {}).forEach(([day, periods]) => {
+        if (Array.isArray(periods)) {
+          periods.forEach(item => put(mode, day, item?.period ?? item?.section, item));
+          return;
+        }
+        Object.entries(periods && typeof periods === 'object' ? periods : {})
+          .forEach(([period, lesson]) => put(mode, day, period, lesson));
+      });
+      return;
+    }
+    if (key.includes('::')) {
+      const [modePart, dayPart, periodPart] = key.split('::');
+      put(normalizeScheduleMode(modePart), dayPart, periodPart, value);
+      return;
+    }
+    const match = String(key).match(/(周[一二三四五1-5]|星期[一二三四五]|mon|tue|wed|thu|fri)/i);
+    if (match) put('odd', match[1], key, value);
+  });
+  return result;
+}
+
 /**
  * 体测记录的全局唯一 id 生成器。
  *
@@ -161,25 +241,18 @@ const DB = {
     if (resourcesChanged) this.set(this.KEYS.RESOURCES, resources);
   },
 
-  // 旧课表数据迁移：把没有 odd::/even:: 前缀的 key 加上 odd:: 前缀
+  // 旧课表数据迁移：数组 / 嵌套对象 / 无周次前缀 -> 统一的「周次::星期::节次」对象
   _migrateSchedule() {
     try {
-      const data = this.getSchedule();
-      if (!data || typeof data !== 'object') return;
-      let changed = false;
-      const newData = {};
-      for (const key in data) {
-        if (key.startsWith('odd::') || key.startsWith('even::')) {
-          newData[key] = data[key];
-        } else {
-          newData['odd::' + key] = data[key];
-          changed = true;
-        }
+      const raw = Store.read(this.KEYS.SCHEDULE, {});
+      const normalized = normalizeScheduleData(raw);
+      if (JSON.stringify(raw) !== JSON.stringify(normalized)) {
+        this.saveSchedule(normalized);
+        console.info('[Data] 课表旧格式已兼容转换并写回 Store');
       }
-      if (changed) {
-        this.saveSchedule(newData);
-      }
-    } catch {}
+    } catch (error) {
+      console.warn('[Data] 课表格式迁移失败，保留原数据：', error);
+    }
   },
 
   // ===== 通用读写（统一走 Store：Supabase 或 localStorage） =====
@@ -428,8 +501,7 @@ const DB = {
 
   // ===== 可编辑周课表 =====
   getSchedule() {
-    const data = Store.read(this.KEYS.SCHEDULE, {});
-    return data && typeof data === 'object' ? data : {};
+    return normalizeScheduleData(Store.read(this.KEYS.SCHEDULE, {}));
   },
 
   saveSchedule(data) {

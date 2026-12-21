@@ -163,6 +163,89 @@
 .tt-day p { font-size: 11px; color: var(--text-secondary, #6b7280); margin: 3px 0; line-height: 1.5; }
 .tt-day .tt-tag { margin-top: 4px; }
 
+.btn.btn-danger {
+  border: 1px solid #dc2626;
+  background: #dc2626;
+  color: #fff;
+}
+.btn.btn-danger:hover { background: #b91c1c; border-color: #b91c1c; }
+
+.tt-day-title {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--primary, #3730a3);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tt-day-title:hover { text-decoration: underline; }
+
+/* 单天计划查看弹窗 */
+.tt-day-modal .modal { max-width: 860px; }
+.tt-day-modal .modal-body { max-height: 62vh; overflow-y: auto; }
+.tt-day-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border, #e5e7eb);
+}
+.tt-day-tab {
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 76px;
+  padding: 6px 10px;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 8px;
+  background: var(--bg-soft, #f7f8fa);
+  color: var(--text-secondary, #6b7280);
+  font-size: 12px;
+  cursor: pointer;
+}
+.tt-day-tab small { display: block; font-size: 11px; opacity: .75; }
+.tt-day-tab i {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #16a34a;
+}
+.tt-day-tab.active {
+  border-color: var(--primary, #3730a3);
+  background: var(--primary, #3730a3);
+  color: #fff;
+  font-weight: 700;
+}
+.tt-day-detail h3 { margin: 0 0 10px; font-size: 16px; }
+.tt-day-fields { margin: 0; display: grid; gap: 8px; }
+.tt-day-field {
+  display: grid;
+  grid-template-columns: 130px 1fr;
+  gap: 10px;
+  align-items: start;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--bg-soft, #f7f8fa);
+}
+.tt-day-field dt { font-size: 12px; font-weight: 700; color: var(--text-secondary, #6b7280); }
+.tt-day-field dd { margin: 0; font-size: 13px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+.tt-day-lesson { margin-top: 12px; }
+.tt-day-lesson h4 { margin: 0 0 8px; font-size: 13px; }
+.tt-day-tech { margin-top: 6px; font-size: 12px; }
+.tt-day-empty { padding: 8px 0; }
+.tt-delete-hint p { margin: 6px 0; line-height: 1.7; font-size: 13px; }
+.tt-delete-hint strong { color: #dc2626; }
+.tt-print-break { page-break-after: always; }
+
+@media (max-width: 768px) {
+  .tt-day-field { grid-template-columns: 1fr; gap: 3px; }
+  .tt-day-modal .modal-body { max-height: 58vh; }
+}
+
 .tt-empty {
   padding: 24px;
   text-align: center;

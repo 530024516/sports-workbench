@@ -648,17 +648,52 @@ const SportsKB = {
     };
   },
 
-  save() {
+  /**
+   * 持久化知识库。
+   * 删除类操作必须传 { critical: true, delete: true }：
+   * 走 writeCritical（云端确认前持续上锁）+ 短时删除保护，防止旧快照回灌。
+   */
+  save(options = {}) {
     try {
       if (!this.state) return false;
       if (typeof Store === 'undefined' || !Store || typeof Store.write !== 'function') return false;
       const packed = this.compact();
       const chars = JSON.stringify(packed).length;
-      Store.write(this.STORAGE_KEY, packed);
-      console.info(`[体育知识库] 已写入 Store(${this.STORAGE_KEY})：`
-        + `${this.state.nodes.length} 节点 / ${this.state.cards.length} 卡片 / `
-        + `${this.state.checks.length} 抽查 / ${this.state.manual.length} 手册，JSON 约 ${chars} 字符；`
-        + '云端同步由 Store 自动推送');
+      const detail = `${this.state.nodes.length} 节点 / ${this.state.cards.length} 卡片 / `
+        + `${this.state.checks.length} 抽查 / ${this.state.manual.length} 手册，JSON 约 ${chars} 字符`;
+      const isDelete = options.delete === true;
+      const allEmpty = !this.state.nodes.length && !this.state.cards.length
+        && !this.state.checks.length && !this.state.manual.length;
+
+      if (options.critical && typeof Store.writeCritical === 'function') {
+        /* 清空全部时显式 allowEmpty，避免被 Store 的空数据保护拦下 */
+        const result = Store.writeCritical(this.STORAGE_KEY, packed, {
+          label: options.label || '体育知识库',
+          allowEmpty: allEmpty || options.allowEmpty === true,
+        });
+        /* 必须在 write() 之后设标记：write() 会清掉旧的 clear/delete 标记 */
+        if (isDelete && typeof Store.markDeletePending === 'function') {
+          Store.markDeletePending(this.STORAGE_KEY, options.label || '体育知识库删除');
+        }
+        Promise.resolve(result).then(confirmation => {
+          if (confirmation?.ok === false && confirmation.adminRequired) {
+            console.warn('[体育知识库] 当前游客态：删除只保存在本机，登录后由 Store 补传云端');
+          }
+          if (isDelete && confirmation?.ok !== false && typeof Store.confirmDeletePending === 'function') {
+            Store.confirmDeletePending(this.STORAGE_KEY);
+          }
+          if (isDelete) {
+            console.info(`[体育知识库] 删除结果已${confirmation?.ok === false ? '保留在本机待补传' : '云端确认'}：${detail}`);
+          }
+        }).catch(error => {
+          console.warn('[体育知识库] 删除写入确认异常：', error);
+        });
+        console.info(`[体育知识库] 已写入 Store(${this.STORAGE_KEY})（强一致）：${detail}；`
+          + '等待 /api/data POST 确认');
+      } else {
+        Store.write(this.STORAGE_KEY, packed);
+        console.info(`[体育知识库] 已写入 Store(${this.STORAGE_KEY})：${detail}；云端同步由 Store 自动推送`);
+      }
       return true;
     } catch (error) {
       console.error('[体育知识库] 保存失败：', error);
@@ -1657,7 +1692,8 @@ const SportsKB = {
     this.state.nodes = this.state.nodes.filter(item => !ids.has(item.id));
     this.state.cards = this.state.cards.filter(card => !ids.has(card.nodeId));
     this.ui.selectedNode = null;
-    this.save();
+    console.info(`[体育知识库] 删除节点：${node.title}（连带 ${Math.max(0, ids.size - 1)} 个下级节点及其卡片）`);
+    this.save({ critical: true, delete: true, label: '知识库节点删除' });
     this.render();
     this.toast('已删除。');
   },
@@ -2095,7 +2131,8 @@ const SportsKB = {
     const card = this.state.cards.find(item => item.id === cardId);
     if (!card || !window.confirm(`删除卡片「${card.title}」？`)) return;
     this.state.cards = this.state.cards.filter(item => item.id !== cardId);
-    this.save();
+    console.info(`[体育知识库] 删除卡片：${card.title}`);
+    this.save({ critical: true, delete: true, label: '知识库卡片删除' });
     this.closeDropdowns();
     this.render();
     if (this.cardDetail?.cardId === cardId) {
@@ -2626,7 +2663,8 @@ const SportsKB = {
   deleteCheck(id) {
     if (!window.confirm('删除这条抽查记录？')) return;
     this.state.checks = this.state.checks.filter(item => item.id !== id);
-    this.save();
+    console.info(`[体育知识库] 删除抽查记录：${id}`);
+    this.save({ critical: true, delete: true, label: '知识库抽查删除' });
     this.render();
   },
 
@@ -3688,7 +3726,8 @@ const SportsKB = {
     const item = this.state.manual.find(entry => entry.id === id);
     if (!item || !window.confirm(`删除「${item.title}」？`)) return;
     this.state.manual = this.state.manual.filter(entry => entry.id !== id);
-    this.save();
+    console.info(`[体育知识库] 删除工作手册条目：${item.title}`);
+    this.save({ critical: true, delete: true, label: '知识库工作手册删除' });
     this.render();
   },
 
