@@ -117,6 +117,9 @@ const SportsKB = {
   },
 
   state: null,
+  /* 成果证书照片：显式区分「未修改」「已替换」「已移除」，不能靠真值回退 */
+  _certificateDataURL: '',
+  _certificateImageChanged: false,
   ui: {
     tab: 'system',
     selectedNode: null,
@@ -3423,6 +3426,7 @@ const SportsKB = {
     this.ui.manualType = type;
     this.ui._manualEditingId = item?.id || '';
     this._certificateDataURL = item?.image || '';
+    this._certificateImageChanged = false;
     const title = this.manualFormField('标题 *', `<input id="kbManualTitle" value="${this.escapeHTML(item?.title || '')}" placeholder="${type === '成果' ? '如：区体育优质课评比 / 优秀教练员 / 论文' : ''}">`);
     const category = this.manualFormField('分类', this.manualCategorySelect(item, type));
     const tags = this.manualFormField('标签', `<input id="kbManualTags" value="${this.escapeHTML((item?.tags || []).join('、'))}" placeholder="选填，用逗号隔开">`, true);
@@ -3570,7 +3574,23 @@ const SportsKB = {
       payload.rank = this.value('kbManualRank');
       payload.issuer = this.value('kbManualIssuer');
       payload.note = this.value('kbManualNote');
-      payload.image = this.value('kbCertificateData') || this._certificateDataURL || existing?.image || '';
+      /* 显式区分：未动照片 → 保留原值；已替换/已移除 → 用表单当前值，绝不回退旧图 */
+      if (this._certificateImageChanged) {
+        const image = this.value('kbCertificateData') || this._certificateDataURL || '';
+        payload.image = image;
+        payload.photo = image || null;
+        payload.photoDataUrl = image || null;
+      } else if (!existing) {
+        /* 新建：表单里的隐藏字段就是唯一来源（可能由粘贴/脚本填入） */
+        const image = this.value('kbCertificateData') || this._certificateDataURL || '';
+        payload.image = image;
+        payload.photo = image || null;
+        payload.photoDataUrl = image || null;
+      } else {
+        payload.image = existing.image || '';
+        payload.photo = existing.photo || null;
+        payload.photoDataUrl = existing.photoDataUrl || null;
+      }
     }
     if (type === '记录') {
       const kind = this.value('kbManualRecordKind') || existing?.recordKind || 'talk';
@@ -3587,10 +3607,25 @@ const SportsKB = {
       payload.recordFollowup = this.value('kbManualRecordFollowup');
     }
 
-    if (existing) Object.assign(existing, payload);
-    else this.state.manual.push(this.normalizeManual({ id: this.uid('M'), ...payload, createdAt: this.today() }));
+    if (existing) {
+      /* 显式按字段赋值，避免展开/Object.assign 把旧 photo/image 悄悄带回来 */
+      Object.keys(payload).forEach(key => { existing[key] = payload[key]; });
+      if (type === '成果' && this._certificateImageChanged && !payload.image) {
+        delete existing.photo;
+        delete existing.photoDataUrl;
+      }
+      existing.id = id;
+    } else {
+      this.state.manual.push(this.normalizeManual({ id: this.uid('M'), ...payload, createdAt: this.today() }));
+    }
+    const imageChanged = this._certificateImageChanged;
     this._certificateDataURL = '';
-    this.save();
+    this._certificateImageChanged = false;
+    if (type === '成果' && imageChanged) {
+      this.save({ critical: true, label: '工作手册成果照片更新' });
+    } else {
+      this.save();
+    }
     closeModal(button);
     this.render();
     this.toast(id ? '资料已更新。' : '资料已保存。');
@@ -3606,6 +3641,7 @@ const SportsKB = {
     try {
       const dataURL = await this.compressImage(file, 800, 300 * 1024);
       this._certificateDataURL = dataURL;
+      this._certificateImageChanged = true;
       const hidden = document.getElementById('kbCertificateData');
       if (hidden) hidden.value = dataURL;
       const preview = document.getElementById('kbCertificatePreview');
@@ -3617,6 +3653,7 @@ const SportsKB = {
 
   clearCertificateImage() {
     this._certificateDataURL = '';
+    this._certificateImageChanged = true;
     const input = document.getElementById('kbCertificateInput');
     if (input) input.value = '';
     const hidden = document.getElementById('kbCertificateData');

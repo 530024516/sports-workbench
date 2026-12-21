@@ -582,6 +582,47 @@ await test('⑩-e 清空标记跨设备：云端带 clearedAt，新建后解除'
   assert(stored.nodes.some(item => item.id === 'N-NEW'), '新建节点已持久化');
 });
 
+await test('⑩-f 成果移除照片：显式置空并强一致保存', async () => {
+  const state = fresh();
+  const item = SportsKB.normalizeManual({
+    id: 'M-PHOTO', title: '证书测试', type: '成果', category: '我的成果', content: '',
+    achievementCategory: '教学比赛', level: '区县级', achievementTime: '2026-05',
+    image: 'data:image/png;base64,OLD', photo: 'data:image/png;base64,OLD',
+    photoDataUrl: 'data:image/png;base64,OLD',
+  });
+  state.manual.push(item);
+  assert(item.image.includes('OLD'), '测试前置：成果有照片');
+
+  SportsKB._certificateDataURL = item.image;
+  SportsKB._certificateImageChanged = false;
+  SportsKB.clearCertificateImage();
+  assert(SportsKB._certificateImageChanged, '移除照片必须标记已修改');
+  assert(SportsKB._certificateDataURL === '', '移除照片必须清空草稿图片字段');
+
+  mockInputs({
+    kbManualTitle: '证书测试', kbManualCategory: '我的成果', kbManualContent: '',
+    kbManualAchievementCategory: '教学比赛', kbManualLevel: '区县级',
+    kbManualAchievementTime: '2026-05', kbManualRank: '一等奖', kbManualIssuer: '区教育局',
+    kbManualNote: '', kbCertificateData: '',
+  }, {}, [], { manual: '成果' });
+  SportsKB.saveManualModal(item.id, {});
+
+  assert(!item.image, '保存后 image 必须为空');
+  assert(!item.photo && !item.photoDataUrl, '保存后 photo/photoDataUrl 必须清除');
+  const sameItem = state.manual.find(entry => entry.id === item.id);
+  assert(sameItem && !sameItem.image, '按唯一 id 更新，不能出现旧对象残留');
+  const write = storeCalls.writeCritical.filter(call => call.key === SportsKB.STORAGE_KEY).pop();
+  assert(write && write.options.label.includes('照片'), '照片变更走 writeCritical');
+  const storedItem = write.value.manual.find(entry => entry.id === item.id);
+  assert(storedItem && !storedItem.image && !storedItem.photo && !storedItem.photoDataUrl,
+    '云端快照中该成果照片字段为空');
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  const listHTML = SportsKB.renderAchievementsView();
+  assert(!listHTML.includes('kb-achievement-thumb'), '列表不再渲染缩略图');
+  assert(!SportsKB.manualDetailHTML(item).includes('kb-achievement-image'), '详情不再渲染旧证书');
+});
+
 await test('⑪ AI 助手知识库胶囊检索新模块', () => {
   const state = fresh();
   memory[SportsKB.STORAGE_KEY] = JSON.parse(JSON.stringify(state));
@@ -835,6 +876,10 @@ await test('⑳ 首页本周课表：键配置、旧格式兼容与诊断', () =
   includes(KB_SOURCE, 'clearAll', '提供管理员清空入口');
   assert(!/if \(!nodes\.length && !cards\.length && !manual\.length\) return base/.test(KB_SOURCE),
     '启动归一化不得因空数据回退到示例');
+  includes(KB_SOURCE, '_certificateImageChanged', '成果照片有显式修改标记');
+  assert(!/payload\.image = this\.value\('kbCertificateData'\) \|\| this\._certificateDataURL \|\| existing\?\.image/.test(KB_SOURCE),
+    '成果照片保存不得回退旧图');
+  includes(CSS_SOURCE, '.kb-achievement-thumb[src=""]', '空图片路径不渲染占位');
 });
 
 const failed = results.filter(item => !item.ok);

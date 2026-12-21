@@ -952,6 +952,47 @@ async function saveManual(page) {
   assert(await page.evaluate(() => SportsKB.state.manual.some(item => item.title === '浏览器测试成果'
     && item.achievementCategory === '校队成果' && item.level === '市级' && item.image.startsWith('data:image/'))), '成果或证书图片未保存');
 
+  // 编辑成果 → 移除照片 → 保存
+  const achievementId = await page.evaluate(() =>
+    SportsKB.state.manual.find(item => item.title === '浏览器测试成果').id);
+  await page.evaluate(id => SportsKB.openManualModal(id), achievementId);
+  await waitModal(page);
+  assert(await page.evaluate(() => Boolean(document.querySelector('.kb-certificate-preview img'))),
+    '编辑弹窗未回填证书照片');
+  await clickByText(page, '.kb-certificate-upload .kb-btn', '移除图片');
+  assert(await page.evaluate(() => !document.querySelector('.kb-certificate-preview img')
+    && document.getElementById('kbCertificateData').value === ''), '移除照片未清空表单字段');
+  await saveManual(page);
+  assert(await page.evaluate(id => {
+    const item = SportsKB.state.manual.find(entry => entry.id === id);
+    return item && !item.image && !item.photo && !item.photoDataUrl;
+  }, achievementId), '保存后成果照片字段未清空');
+  await page.evaluate(() => SportsKB.setManualCategory('我的成果'));
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert(await page.evaluate(() => {
+    const row = [...document.querySelectorAll('.kb-achievement-table tbody tr')]
+      .find(node => node.textContent.includes('浏览器测试成果'));
+    return row && !row.querySelector('.kb-achievement-thumb');
+  }), '列表仍显示旧证书照片');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.SportsKB && document.querySelector('.kb-page'));
+  await page.evaluate(() => SportsKB.setManualCategory('我的成果'));
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const afterReload = await page.evaluate(id => {
+    const item = SportsKB.state.manual.find(entry => entry.id === id);
+    const row = [...document.querySelectorAll('.kb-achievement-table tbody tr')]
+      .find(node => node.textContent.includes('浏览器测试成果'));
+    return {
+      exists: Boolean(item), image: item?.image || '', photo: item?.photo || '',
+      rowFound: Boolean(row), thumb: row?.querySelector('.kb-achievement-thumb')?.getAttribute('src') || '',
+    };
+  }, achievementId);
+  assert(afterReload.exists && !afterReload.image && !afterReload.photo
+    && (!afterReload.rowFound || !afterReload.thumb),
+  `刷新后旧证书照片复活：${JSON.stringify(afterReload)}`);
+
+  await page.evaluate(() => SportsKB.setTab('manual'));
+  await new Promise(resolve => setTimeout(resolve, 120));
   await openManualType(page, '记录');
   await page.evaluate(() => {
     document.getElementById('kbManualRecordDate').value = SportsKB.today();

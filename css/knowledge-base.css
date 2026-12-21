@@ -974,6 +974,12 @@
   object-fit: cover;
 }
 
+/* 空 photo/image 不渲染任何占位，避免旧图残留 */
+.kb-achievement-thumb[src=""],
+.kb-achievement-image[src=""] {
+  display: none;
+}
+
 .kb-table-actions {
   white-space: nowrap;
 }
