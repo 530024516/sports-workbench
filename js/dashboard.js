@@ -187,6 +187,13 @@ content.innerHTML = `
   </div>
 `;
 
+/* 游客首页：默认只显示欢迎语；仅 showHomeStats=true 时展示统计数字与最近数据 */
+if (!GuestPermissions.can('homeStats')) {
+  const greeting = document.getElementById('dashboardGreeting');
+  if (greeting?.nextElementSibling?.tagName === 'P') greeting.nextElementSibling.style.display = 'none';
+  content.querySelectorAll('.grid').forEach(node => { node.style.display = 'none'; });
+}
+
 // ==================== 周课表 ====================
 function renderSchedule() {
   const grid = document.getElementById('scheduleGrid');
@@ -491,6 +498,7 @@ let gradeStudentsChart = null;
 
 /** 按当前数据重绘两张图（首次和 Store 就绪后各调一次） */
 function renderCharts() {
+  if (!GuestPermissions.can('homeStats')) return;
   const gradeCounts = { '优秀': 0, '良好': 0, '及格': 0, '不及格': 0, '正常': 0, '偏瘦': 0, '偏胖': 0 };
   fitnessRecords.forEach(r => {
     const student = students.find(s => s.id === r.studentId);

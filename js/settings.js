@@ -18,6 +18,7 @@ const Settings = {
     { id: 'data', label: '数据与备份', icon: '💾' },
     { id: 'database', label: '数据库连接', icon: '🗄️', admin: true },
     { id: 'github', label: 'GitHub 备份', icon: '🐙', admin: true },
+    { id: 'guest', label: '游客权限', icon: '👥', admin: true },
     { id: 'about', label: '关于', icon: 'ℹ️' },
   ],
   section: 'personal',
@@ -101,6 +102,7 @@ const Settings = {
       case 'data': return this.renderData();
       case 'database': return this.renderDatabase();
       case 'github': return this.renderGithub();
+      case 'guest': return this.renderGuestPermissions();
       case 'about': return this.renderAbout();
       default: return this.renderPersonal();
     }
@@ -111,6 +113,84 @@ const Settings = {
     return `<div class="settings-note settings-note-warn">
       🔒 ${label}仅管理员可用。请先点击右上角【🔒 管理员登录】。
     </div>`;
+  },
+
+  /* ------------------------------ 游客权限 ------------------------------ */
+
+  renderGuestPermissions() {
+    if (!this.isAdmin()) {
+      return `<div class="settings-card">
+        <h2 class="settings-section-title">👥 游客权限</h2>
+        ${this.adminNotice('游客权限设置')}
+      </div>`;
+    }
+    const config = GuestPermissions.get();
+    const moduleRows = Object.entries(GuestPermissions.MODULE_LABELS).map(([key, label]) => `
+      <label class="guest-perm-row">
+        <input type="checkbox" data-guest-module="${key}" ${config.modules[key] ? 'checked' : ''}>
+        <span>${this.escapeHTML(label)}</span>
+      </label>`).join('');
+    const option = (id, label, checked, hint) => `
+      <label class="guest-perm-row guest-perm-option">
+        <input type="checkbox" id="${id}" ${checked ? 'checked' : ''}>
+        <span>${this.escapeHTML(label)}${hint ? `<small class="settings-hint">${this.escapeHTML(hint)}</small>` : ''}</span>
+      </label>`;
+    return `
+      <div class="settings-card">
+        <h2 class="settings-section-title">👥 游客权限</h2>
+        <p class="settings-hint">勾选游客可以看到的模块；未勾选的模块，游客在导航中看不到，直接打开网址也会提示无权限。游客默认只能查看，不能新增/编辑/删除/保存/清空。</p>
+        ${option('guestEnabled', '启用游客权限管理', config.enabled, '关闭后游客可见全部模块（恢复旧行为）')}
+        <div class="guest-perm-grid">${moduleRows}</div>
+        <div class="guest-perm-options">
+          ${option('guestAllowExport', '允许游客导出/复制数据', config.allowExport)}
+          ${option('guestAllowPrint', '允许游客打印', config.allowPrint)}
+          ${option('guestAllowAI', '允许游客使用 AI（默认关闭）', config.allowAI)}
+          ${option('guestShowHomeStats', '允许在首页显示统计数字（学生数、教案数等，默认关闭）', config.showHomeStats)}
+        </div>
+        <div class="settings-actions">
+          <button class="btn btn-secondary" onclick="Settings.resetGuestPermissions()">恢复默认</button>
+          <button class="btn btn-primary" onclick="Settings.saveGuestPermissions()">保存</button>
+        </div>
+      </div>`;
+  },
+
+  async saveGuestPermissions() {
+    if (!this.isAdmin()) { showToast('仅管理员可设置游客权限。', 'error'); return; }
+    const checked = id => Boolean(document.getElementById(id)?.checked);
+    const modules = {};
+    document.querySelectorAll('[data-guest-module]').forEach(node => {
+      modules[node.dataset.guestModule] = node.checked;
+    });
+    const payload = {
+      enabled: checked('guestEnabled'),
+      modules,
+      allowExport: checked('guestAllowExport'),
+      allowPrint: checked('guestAllowPrint'),
+      allowAI: checked('guestAllowAI'),
+      showHomeStats: checked('guestShowHomeStats'),
+    };
+    try {
+      const result = await Store.writeCritical('pe_guest_permissions_v1', payload, { label: '游客权限' });
+      if (result && result.ok === false) {
+        showToast(result.reason || '保存失败：云端未确认，请检查管理员登录状态或网络。', 'error');
+        return;
+      }
+      GuestPermissions._cache = payload;
+      GuestPermissions.refresh();
+      Auth.refresh();
+      this.render();
+      showToast('游客权限已保存并同步，导航与页面权限已更新。');
+    } catch (error) {
+      console.error('[设置中心] 保存游客权限失败：', error);
+      showToast('保存失败，请稍后重试。', 'error');
+    }
+  },
+
+  resetGuestPermissions() {
+    if (!this.isAdmin()) { showToast('仅管理员可设置游客权限。', 'error'); return; }
+    GuestPermissions._cache = JSON.parse(JSON.stringify(GuestPermissions.DEFAULT));
+    this.render();
+    showToast('已恢复默认（仅开放工作台首页），点击【保存】生效。');
   },
 
   /* ------------------------------ 个人信息 ------------------------------ */

@@ -98,6 +98,15 @@ async function saveManual(page) {
       players: [{ id: 'p1', name: '王队员', gradeClass: '五年级1班', position: '二传', records: [{ id: 'g1', content: '自垫40个' }] }],
       lessons: [], weeks: [],
     }));
+    localStorage.setItem('pe_guest_permissions_v1', JSON.stringify({
+      enabled: true,
+      modules: {
+        home: true, sportsMeet: true, fitness: true, lessons: true, unitDesign: true,
+        teamTraining: true, offlineResources: true, knowledgeBase: true,
+        fitnessAssistant: true, aiAssistant: true, localWorkspace: true,
+      },
+      allowExport: true, allowPrint: true, allowAI: true, showHomeStats: true,
+    }));
   });
 
   await page.setViewport({ width: 1440, height: 900 });
@@ -1067,7 +1076,14 @@ async function saveManual(page) {
 
   // ===== 跨设备同步模拟：设备 A 写入 → 设备 B 从云端读取 =====
   const cloudSnapshot = await page.evaluate(() => {
-    const kb = Store.read('pe_sports_kb_v1', null);
+    const kb = Store.read('pe_sports_kb_v1', null) || {
+      version: 1,
+      nodes: SportsKB.state.nodes,
+      cards: SportsKB.state.cards,
+      checks: SportsKB.state.checks,
+      manual: SportsKB.state.manual,
+      settings: {},
+    };
     kb.nodes.push({
       id: 'kb-cross-device-node', parentId: null, title: '跨设备测试节点',
       type: 'level', goal: '验证跨设备', keyPoints: '', tags: [], aliases: [],
@@ -1086,6 +1102,15 @@ async function saveManual(page) {
   // 无痕设备 B：把设备 A 写入的云端快照作为同步结果注入本地缓存
   await pageB.evaluateOnNewDocument(snapshot => {
     localStorage.setItem('pe_sports_kb_v1', JSON.stringify(snapshot));
+    localStorage.setItem('pe_guest_permissions_v1', JSON.stringify({
+      enabled: true,
+      modules: {
+        home: true, sportsMeet: true, fitness: true, lessons: true, unitDesign: true,
+        teamTraining: true, offlineResources: true, knowledgeBase: true,
+        fitnessAssistant: true, aiAssistant: true, localWorkspace: true,
+      },
+      allowExport: true, allowPrint: true, allowAI: true, showHomeStats: true,
+    }));
   }, cloudSnapshot);
   await pageB.goto(`${BASE}/knowledge-base.html`, { waitUntil: 'domcontentloaded' });
   await new Promise(resolve => setTimeout(resolve, 800));

@@ -156,10 +156,12 @@ function createEnv(initialStore = {}) {
   new vm.Script(LAYOUT_SOURCE, { filename: 'js/layout.js' }).runInContext(context);
   // const Layout = {...} 不会挂到 globalThis 上，要单独取出来
   new vm.Script('globalThis.__Layout = Layout;', { filename: 'extract.js' }).runInContext(context);
+  new vm.Script('globalThis.__GuestPermissions = GuestPermissions;', { filename: 'extract-guest.js' }).runInContext(context);
 
   return {
     context,
     Layout: context.__Layout,
+    GuestPermissions: context.__GuestPermissions,
     body,
     bodyChildren,
     toggle,
@@ -244,6 +246,40 @@ await test('⑥ 导航项都带 data-tip（折叠后才知道图标是什么）'
   assert(sidebarHtml.includes('href="/local-workspace/index.html"'), '离线全能工作台入口指向子目录');
   assert(sidebarHtml.includes('target="_blank"'), '离线全能工作台在新标签页打开');
   assert(sidebarHtml.includes('rel="noopener noreferrer"'), '新标签页要隔离 opener');
+});
+
+await test('⑦ 游客权限默认配置：只开放首页，缺字段回退默认值', () => {
+  const env = createEnv({});
+  const config = env.GuestPermissions.get();
+  equal(config.enabled, true, '默认启用权限管理');
+  equal(config.modules.home, true, '默认开放首页');
+  equal(config.modules.knowledgeBase, false, '默认不开放知识库');
+  equal(config.allowExport, false, '默认不允许导出');
+  equal(config.allowPrint, false, '默认不允许打印');
+  equal(config.allowAI, false, '默认不允许 AI');
+  equal(config.showHomeStats, false, '默认不显示首页统计');
+  equal(Object.keys(config.modules).length, 11, '默认 11 个模块');
+});
+
+await test('⑧ 游客隐藏未授权模块、守卫页面与能力开关', () => {
+  const env = createEnv({
+    pe_guest_permissions_v1: {
+      enabled: true,
+      modules: { home: true, sportsMeet: true },
+      allowExport: false, allowPrint: true, allowAI: false, showHomeStats: false,
+    },
+  });
+  env.context.Auth = { isAdmin: () => false };
+  env.GuestPermissions.invalidate();
+  const nav = env.GuestPermissions.visibleNavigation();
+  const ids = nav.map(item => item.id);
+  assert(ids.includes('dashboard'), '首页应可见');
+  assert(!ids.includes('knowledge-base'), '知识库应隐藏');
+  assert(!ids.some(item => item.children?.some(child => child.id === 'fitness')), '体测应隐藏');
+  assert(env.GuestPermissions.canView('home') && !env.GuestPermissions.canView('knowledgeBase'), 'canView 模块判断不符');
+  assert(env.GuestPermissions.can('print') && !env.GuestPermissions.can('export') && !env.GuestPermissions.can('ai'), '能力开关不符');
+  equal(env.GuestPermissions.guard('dashboard'), true, '已授权页面应放行');
+  equal(env.GuestPermissions.guard('knowledge-base'), false, '未授权页面应拦截');
 });
 
 const failed = results.filter(item => !item.ok);

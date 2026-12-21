@@ -95,7 +95,7 @@ const Layout = {
         <span class="brand-text" title="${this.escapeHTML(settings.workspaceName)}">${this.escapeHTML(settings.workspaceName)}</span>
       </div>
       <nav class="sidebar-nav">
-        ${this.navigation.map(item => item.children
+        ${GuestPermissions.visibleNavigation().map(item => item.children
           ? `<div class="nav-group" data-nav-group="${item.id}">
               <div class="nav-group-title" data-tip="${this.escapeHTML(item.label)}">
                 <span class="nav-icon">${item.icon}</span>
@@ -210,6 +210,12 @@ const Layout = {
   },
 
   init(pageName, title, breadcrumb) {
+    /* 页面守卫：游客访问未授权模块时渲染无权限页并中断业务初始化，
+       避免任何 Store/API 读取与本地缓存闪现。 */
+    const pageKey = this.resolvePage(pageName);
+    if (!GuestPermissions.guard(pageKey)) {
+      throw new Error('[游客权限] 当前模块未授权，已停止初始化');
+    }
     const root = document.getElementById('app');
     if (!root) return;
     this.documentTitleSuffix = document.title.split(' - ').slice(1).join(' - ') || breadcrumb || title;
@@ -450,6 +456,283 @@ const Layout = {
     const group = document.querySelector(`.nav-group[data-nav-group="${groupId}"]`);
     const submenu = group?.querySelector('.nav-submenu');
     if (submenu) submenu.hidden = false;   // 只允许「保持展开」，不允许收起
+  },
+};
+
+/* ============================ 游客权限管理 ============================ */
+/**
+ * 管理员在设置中心勾选游客可见模块与只读能力。
+ * 前端只做体验与页面守卫：真正写权限由服务端 /api/data 的管理员密码校验保证。
+ */
+const GuestPermissions = {
+  KEY: 'pe_guest_permissions_v1',
+
+  DEFAULT: {
+    enabled: true,
+    modules: {
+      home: true,
+      sportsMeet: false,
+      fitness: false,
+      lessons: false,
+      unitDesign: false,
+      teamTraining: false,
+      offlineResources: false,
+      knowledgeBase: false,
+      fitnessAssistant: false,
+      aiAssistant: false,
+      localWorkspace: false,
+    },
+    allowExport: false,
+    allowPrint: false,
+    allowAI: false,
+    showHomeStats: false,
+  },
+
+  MODULE_LABELS: {
+    home: '工作台首页',
+    sportsMeet: '赛事管理/运动会编排',
+    fitness: '体测数据',
+    lessons: '教案与资源',
+    unitDesign: '大单元设计',
+    teamTraining: '校队训练计划',
+    offlineResources: '离线资源库',
+    knowledgeBase: '体育知识库',
+    fitnessAssistant: '健身助手',
+    aiAssistant: '体育 AI 助手',
+    localWorkspace: '离线全能工作台入口',
+  },
+
+  PAGE_MODULES: {
+    dashboard: 'home',
+    'sports-meet': 'sportsMeet',
+    fitness: 'fitness',
+    lessons: 'lessons',
+    'unit-design': 'unitDesign',
+    'team-training': 'teamTraining',
+    'offline-resources': 'offlineResources',
+    'knowledge-base': 'knowledgeBase',
+    'fitness-assistant': 'fitnessAssistant',
+    'ai-assistant': 'aiAssistant',
+    'local-workspace': 'localWorkspace',
+  },
+
+  FILE_PAGES: {
+    'index.html': 'dashboard',
+    'sports-meet.html': 'sports-meet',
+    'fitness.html': 'fitness',
+    'lessons.html': 'lessons',
+    'unit-design.html': 'unit-design',
+    'team-training.html': 'team-training',
+    'offline-resources.html': 'offline-resources',
+    'knowledge-base.html': 'knowledge-base',
+    'fitness-assistant.html': 'fitness-assistant',
+    'ai-assistant.html': 'ai-assistant',
+  },
+
+  _cache: null,
+
+  escapeHTML(value) {
+    return Layout.escapeHTML(value);
+  },
+
+  /** 键不存在、旧数据或缺字段时一律回退默认值，绝不抛错 */
+  load() {
+    const defaults = this.DEFAULT;
+    const fresh = () => ({ ...defaults, modules: { ...defaults.modules } });
+    try {
+      if (typeof Store === 'undefined' || typeof Store.read !== 'function') return fresh();
+      const raw = Store.read(this.KEY, null);
+      if (!raw || typeof raw !== 'object') return fresh();
+      const modules = { ...defaults.modules };
+      Object.keys(modules).forEach(key => {
+        if (typeof raw.modules?.[key] === 'boolean') modules[key] = raw.modules[key];
+      });
+      return {
+        enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
+        modules,
+        allowExport: Boolean(raw.allowExport),
+        allowPrint: Boolean(raw.allowPrint),
+        allowAI: Boolean(raw.allowAI),
+        showHomeStats: Boolean(raw.showHomeStats),
+      };
+    } catch (error) {
+      console.warn('[游客权限] 读取配置失败，使用默认值：', error);
+      return fresh();
+    }
+  },
+
+  get() {
+    if (!this._cache) this._cache = this.load();
+    return this._cache;
+  },
+
+  invalidate() {
+    this._cache = null;
+  },
+
+  isAdmin() {
+    // 未加载 Auth 的环境（独立组件 / 测试沙箱）不做权限收窄
+    if (typeof Auth === 'undefined' || typeof Auth.isAdmin !== 'function') return true;
+    return Auth.isAdmin();
+  },
+
+  pageModule(pageKey) {
+    return this.PAGE_MODULES[pageKey] || pageKey;
+  },
+
+  canView(moduleKey) {
+    if (this.isAdmin()) return true;
+    const config = this.get();
+    if (!config.enabled) return true;
+    // 未纳入配置表的页面（如设置中心）保持原有行为，不误锁
+    if (!Object.prototype.hasOwnProperty.call(config.modules, moduleKey)) return true;
+    return config.modules[moduleKey] === true;
+  },
+
+  canViewNav(navId) {
+    return this.canView(this.pageModule(navId));
+  },
+
+  can(action) {
+    if (this.isAdmin()) return true;
+    const config = this.get();
+    if (!config.enabled) return true;
+    if (action === 'export') return config.allowExport;
+    if (action === 'print') return config.allowPrint;
+    if (action === 'ai') return config.allowAI;
+    if (action === 'homeStats') return config.showHomeStats;
+    return false;
+  },
+
+  currentPageKey() {
+    try {
+      const file = String(window.location.pathname || '').split('/').pop() || 'index.html';
+      return this.FILE_PAGES[file] || '';
+    } catch (error) { return ''; }
+  },
+
+  /** 按权限过滤导航；分组下没有任何可见子项时整组隐藏 */
+  visibleNavigation() {
+    if (this.isAdmin()) return Layout.navigation;
+    const config = this.get();
+    if (!config.enabled) return Layout.navigation;
+    return Layout.navigation
+      .map(item => {
+        if (!item.children) return this.canViewNav(item.id) ? item : null;
+        const children = item.children.filter(child => this.canViewNav(child.id));
+        return children.length ? { ...item, children } : null;
+      })
+      .filter(Boolean);
+  },
+
+  navHTML() {
+    return this.visibleNavigation().map(item => item.children
+      ? `<div class="nav-group" data-nav-group="${item.id}">
+          <div class="nav-group-title" data-tip="${this.escapeHTML(item.label)}">
+            <span class="nav-icon">${item.icon}</span><span class="nav-text">${item.label}</span>
+          </div>
+          <div class="nav-submenu" id="navGroup-${item.id}">
+            ${item.children.map(child => `<a class="nav-item nav-subitem" data-page="${child.id}" href="${child.href}" data-tip="${this.escapeHTML(child.label)}">
+              <span class="nav-icon">${child.icon}</span><span class="nav-text">${child.label}</span>
+            </a>`).join('')}
+          </div>
+        </div>`
+      : `<a class="nav-item nav-root-item" data-page="${item.id}" href="${item.href}"${Layout.navTargetAttrs(item)} data-tip="${this.escapeHTML(item.label)}">
+          <span class="nav-icon">${item.icon}</span><span class="nav-text">${item.label}</span>
+        </a>`).join('');
+  },
+
+  /** 页面守卫：未授权时渲染无权限页并返回 false，业务 JS 必须据此中止初始化 */
+  guard(pageKey) {
+    const moduleKey = this.pageModule(pageKey);
+    if (!this.canView(moduleKey)) {
+      this.renderNoAccess(moduleKey);
+      return false;
+    }
+    this.applyNavigation();
+    this.applyOperations();
+    return true;
+  },
+
+  renderNoAccess(moduleKey) {
+    const app = document.getElementById('app');
+    if (!app) return;
+    const label = this.MODULE_LABELS[moduleKey] || '此模块';
+    app.innerHTML = `
+      <aside class="sidebar" id="appSidebar">
+        <div class="sidebar-brand">
+          <div class="logo">🏃</div><span class="brand-text">体育老师工作台</span>
+        </div>
+        <nav class="sidebar-nav">${this.navHTML()}</nav>
+        <div class="sidebar-footer">
+          <a class="nav-item nav-root-item" href="index.html" data-tip="返回首页">
+            <span class="nav-icon">🏠</span><span class="nav-text">返回首页</span>
+          </a>
+        </div>
+      </aside>
+      <div class="main-shell">
+        <div class="guest-no-access">
+          <div class="guest-no-access-icon">🔒</div>
+          <h2>游客暂无权限查看此模块</h2>
+          <p>「${this.escapeHTML(label)}」未对游客开放，请联系管理员开启权限。</p>
+          <a class="btn btn-primary" href="index.html">返回首页</a>
+        </div>
+      </div>`;
+    try { document.title = '无权限访问 - 体育老师工作台'; } catch (error) { /* 忽略 */ }
+  },
+
+  /** 已渲染导航的动态隐藏（登录/退出后无需整页刷新） */
+  applyNavigation() {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+    const admin = this.isAdmin();
+    document.querySelectorAll('.nav-item[data-page]').forEach(node => {
+      const allowed = admin || this.canViewNav(node.getAttribute('data-page') || '');
+      node.style.display = allowed ? '' : 'none';
+      node.classList.toggle('guest-hidden', !allowed);
+    });
+    document.querySelectorAll('.nav-group[data-nav-group]').forEach(group => {
+      const submenu = group.querySelector('.nav-submenu');
+      if (!submenu) return;
+      const visible = [...submenu.querySelectorAll('.nav-item')].some(node => node.style.display !== 'none');
+      group.style.display = visible ? '' : 'none';
+    });
+  },
+
+  /** 导出/打印/AI 按钮按开关显示；管理员不受影响 */
+  applyOperations() {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+    if (this.isAdmin()) {
+      document.querySelectorAll('[data-guest-hidden]').forEach(node => {
+        node.style.removeProperty('display');
+        node.removeAttribute('data-guest-hidden');
+      });
+      return;
+    }
+    const config = this.get();
+    document.querySelectorAll('[onclick], button').forEach(node => {
+      if (node.tagName === 'SCRIPT' || node.tagName === 'STYLE') return;
+      const text = `${node.getAttribute('onclick') || ''} ${node.textContent || ''}`;
+      let hidden = false;
+      if (/export|download|copy|导出|复制|下载/i.test(text) && !config.allowExport) hidden = true;
+      if (/print|打印/i.test(text) && !config.allowPrint) hidden = true;
+      if (/\bAI\b|generate|生成|智能/i.test(text) && !config.allowAI) hidden = true;
+      if (hidden) {
+        node.style.setProperty('display', 'none', 'important');
+        node.setAttribute('data-guest-hidden', '1');
+      }
+    });
+  },
+
+  /** 配置变化后刷新：导航、操作按钮、当前页面守卫 */
+  refresh() {
+    this.invalidate();
+    this.applyNavigation();
+    this.applyOperations();
+    const pageKey = this.currentPageKey();
+    if (pageKey && !this.isAdmin()) {
+      const moduleKey = this.pageModule(pageKey);
+      if (!this.canView(moduleKey)) this.renderNoAccess(moduleKey);
+    }
   },
 };
 

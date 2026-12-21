@@ -68,6 +68,15 @@ async function waitModalClosed(page) {
       players: [{ id: 'p1', name: '王队员', gradeClass: '五年级1班', position: '二传', records: [] }],
       lessons: [], weeks: [],
     }));
+    localStorage.setItem('pe_guest_permissions_v1', JSON.stringify({
+      enabled: true,
+      modules: {
+        home: true, sportsMeet: true, fitness: true, lessons: true, unitDesign: true,
+        teamTraining: true, offlineResources: true, knowledgeBase: true,
+        fitnessAssistant: true, aiAssistant: true, localWorkspace: true,
+      },
+      allowExport: true, allowPrint: true, allowAI: true, showHomeStats: true,
+    }));
     localStorage.setItem('pe_sports_kb_v1', JSON.stringify({
       version: 1,
       nodes: [

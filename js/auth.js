@@ -348,6 +348,13 @@ const Auth = {
   refresh() {
     this.refreshTopbar();
     this.applyAdminUI();
+    try {
+      if (typeof GuestPermissions !== 'undefined' && typeof GuestPermissions.refresh === 'function') {
+        GuestPermissions.refresh();
+      }
+    } catch (error) {
+      console.warn('[Auth] 游客权限刷新失败：', error);
+    }
   },
 
   toast(message, type = 'error') {
@@ -376,7 +383,14 @@ const Auth = {
       let timer = null;
       this._observer = new MutationObserver(() => {
         if (timer) clearTimeout(timer);
-        timer = setTimeout(() => this.applyAdminUI(), 60);
+        timer = setTimeout(() => {
+          this.applyAdminUI();
+          try {
+            if (typeof GuestPermissions !== 'undefined' && typeof GuestPermissions.applyOperations === 'function') {
+              GuestPermissions.applyOperations();
+            }
+          } catch (error) { /* 忽略 */ }
+        }, 60);
       });
       this._observer.observe(document.body, { childList: true, subtree: true });
     }
@@ -386,7 +400,8 @@ const Auth = {
 /* 其它标签页登录/退出时，本页跟着变（多个 Tab 同时开着） */
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', event => {
-    if ([Auth.FLAG_KEY, Auth.PASSWORD_KEY].includes(event.key)) Auth.refresh();
+    if ([Auth.FLAG_KEY, Auth.PASSWORD_KEY].includes(event.key)
+        || event.key === 'pe_guest_permissions_v1') Auth.refresh();
   });
 }
 

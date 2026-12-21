@@ -626,6 +626,35 @@ await test('⑱ 跨设备同步：键配置、云端映射、上下文来源与�
   includes(AI_SOURCE, 'sessionStorage.setItem(this.SESSION_KEY', 'AI 助手会话仅本地');
 });
 
+await test('⑲ 游客权限：键配置、schema 映射、页面守卫与设置面板', () => {
+  const LAYOUT_SOURCE = fs.readFileSync(path.join(ROOT, 'js/layout.js'), 'utf8');
+  const AUTH_SOURCE = fs.readFileSync(path.join(ROOT, 'js/auth.js'), 'utf8');
+  const SETTINGS_SOURCE = fs.readFileSync(path.join(ROOT, 'js/settings.js'), 'utf8');
+  const localBlock = STORE_SOURCE.match(/const LOCAL_ONLY_KEYS = \[[\s\S]*?\];/);
+  assert(localBlock && !/pe_guest_permissions_v1/.test(localBlock[0]), '游客权限键不能仅本机');
+  const keysBlock = STORE_SOURCE.match(/const STORE_KEYS = \[[\s\S]*?\n\];/);
+  assert(keysBlock && /pe_guest_permissions_v1/.test(keysBlock[0]), '游客权限键进入 STORE_KEYS');
+  const schema = require(path.join(ROOT, 'lib/store-schema.js'));
+  equal(schema.STORE_SCHEMA.pe_guest_permissions_v1?.table, 'app_settings', '游客权限映射到 app_settings');
+  equal(schema.STORE_SCHEMA.pe_guest_permissions_v1?.singleton, true, '游客权限为 singleton');
+
+  includes(LAYOUT_SOURCE, 'const GuestPermissions', '游客权限模块存在');
+  includes(LAYOUT_SOURCE, 'pe_guest_permissions_v1', '游客权限读取统一键');
+  includes(LAYOUT_SOURCE, 'visibleNavigation', '导航按权限过滤');
+  includes(LAYOUT_SOURCE, 'GuestPermissions.guard(pageKey)', '页面初始化执行守卫');
+  includes(LAYOUT_SOURCE, '游客暂无权限查看此模块', '无权限提示存在');
+  includes(LAYOUT_SOURCE, 'renderNoAccess', '无权限页渲染存在');
+  includes(LAYOUT_SOURCE, 'allowExport', '导出开关存在');
+  includes(LAYOUT_SOURCE, 'allowPrint', '打印开关存在');
+  includes(LAYOUT_SOURCE, 'allowAI', 'AI 开关存在');
+  includes(LAYOUT_SOURCE, 'showHomeStats', '首页统计开关存在');
+  includes(AUTH_SOURCE, 'GuestPermissions.refresh()', '登录退出联动刷新权限');
+  includes(SETTINGS_SOURCE, "id: 'guest'", '设置中心新增游客权限菜单');
+  includes(SETTINGS_SOURCE, 'renderGuestPermissions', '游客权限面板存在');
+  includes(SETTINGS_SOURCE, "Store.writeCritical('pe_guest_permissions_v1'", '保存走强一致云端写入');
+  includes(SETTINGS_SOURCE, 'resetGuestPermissions', '恢复默认按钮存在');
+});
+
 const failed = results.filter(item => !item.ok);
 console.log(`\n📊 体育知识库测试：${results.length - failed.length}/${results.length} 通过\n`);
 if (failed.length) process.exit(1);
