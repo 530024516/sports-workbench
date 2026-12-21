@@ -112,7 +112,7 @@ async function saveManual(page) {
       modules: {
         home: true, sportsMeet: true, fitness: true, lessons: true, unitDesign: true,
         teamTraining: true, offlineResources: true, knowledgeBase: true,
-        fitnessAssistant: true, aiAssistant: true, localWorkspace: true,
+        fitnessAssistant: true, aiAssistant: true,
       },
       allowExport: true, allowPrint: true, allowAI: true, showHomeStats: true,
     }));
@@ -1243,7 +1243,7 @@ async function saveManual(page) {
       modules: {
         home: true, sportsMeet: true, fitness: true, lessons: true, unitDesign: true,
         teamTraining: true, offlineResources: true, knowledgeBase: true,
-        fitnessAssistant: true, aiAssistant: true, localWorkspace: true,
+        fitnessAssistant: true, aiAssistant: true,
       },
       allowExport: true, allowPrint: true, allowAI: true, showHomeStats: true,
     }));
@@ -1301,7 +1301,7 @@ async function saveManual(page) {
       modules: {
         home: true, sportsMeet: true, fitness: true, lessons: true, unitDesign: true,
         teamTraining: true, offlineResources: true, knowledgeBase: true,
-        fitnessAssistant: true, aiAssistant: true, localWorkspace: true,
+        fitnessAssistant: true, aiAssistant: true,
       },
       allowExport: true, allowPrint: true, allowAI: true, showHomeStats: true,
     }));

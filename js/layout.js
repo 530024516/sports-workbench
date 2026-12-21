@@ -46,15 +46,6 @@ const Layout = {
         { id: 'fitness-assistant', label: '健身助手', icon: '🏋️', href: 'fitness-assistant.html' },
       ],
     },
-    /* 💻 独立子项目：纯前端本地版，不加载任何线上脚本 / 鉴权 / 云同步 */
-    {
-      id: 'local-workspace',
-      label: '离线全能工作台',
-      icon: '💻',
-      href: '/local-workspace/index.html',
-      target: '_blank',
-      rel: 'noopener noreferrer',
-    },
   ],
 
   /** 外链导航项（新标签页打开）的 a 标签属性 */
@@ -490,7 +481,6 @@ const GuestPermissions = {
       knowledgeBase: false,
       fitnessAssistant: false,
       aiAssistant: false,
-      localWorkspace: false,
     },
     allowExport: false,
     allowPrint: false,
@@ -509,7 +499,6 @@ const GuestPermissions = {
     knowledgeBase: '体育知识库',
     fitnessAssistant: '健身助手',
     aiAssistant: '体育 AI 助手',
-    localWorkspace: '离线全能工作台入口',
   },
 
   PAGE_MODULES: {
@@ -523,7 +512,6 @@ const GuestPermissions = {
     'knowledge-base': 'knowledgeBase',
     'fitness-assistant': 'fitnessAssistant',
     'ai-assistant': 'aiAssistant',
-    'local-workspace': 'localWorkspace',
   },
 
   FILE_PAGES: {

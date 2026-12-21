@@ -243,9 +243,8 @@ await test('⑥ 导航项都带 data-tip（折叠后才知道图标是什么）'
   assert(!sidebarHtml.includes('nav-group-toggle'), '不能再有折叠按钮');
   assert(!sidebarHtml.includes('nav-group-chevron'), '不能再有上下箭头');
   assert(!sidebarHtml.includes('class="nav-submenu" id="navGroup-teaching" hidden'), '二级菜单必须常驻展开');
-  assert(sidebarHtml.includes('href="/local-workspace/index.html"'), '离线全能工作台入口指向子目录');
-  assert(sidebarHtml.includes('target="_blank"'), '离线全能工作台在新标签页打开');
-  assert(sidebarHtml.includes('rel="noopener noreferrer"'), '新标签页要隔离 opener');
+  assert(!sidebarHtml.includes('local-workspace'), '侧边栏不再包含离线全能工作台入口');
+  assert(!sidebarHtml.includes('离线全能工作台'), '侧边栏不再显示离线全能工作台文案');
 });
 
 await test('⑦ 游客权限默认配置：只开放首页，缺字段回退默认值', () => {
@@ -258,7 +257,8 @@ await test('⑦ 游客权限默认配置：只开放首页，缺字段回退默�
   equal(config.allowPrint, false, '默认不允许打印');
   equal(config.allowAI, false, '默认不允许 AI');
   equal(config.showHomeStats, false, '默认不显示首页统计');
-  equal(Object.keys(config.modules).length, 11, '默认 11 个模块');
+  equal(Object.keys(config.modules).length, 10, '默认 10 个模块（已移除离线全能工作台）');
+  assert(!Object.prototype.hasOwnProperty.call(config.modules, 'localWorkspace'), '默认配置不再包含 localWorkspace');
 });
 
 await test('⑧ 游客隐藏未授权模块、守卫页面与能力开关', () => {

@@ -986,7 +986,7 @@ const OfflineResources = {
     };
     const title = record
       ? `手填 · ${record.modules_json?.unitTitle || record.content || '未命名大单元'}`
-      : '手填大单元 · 离线工作台';
+      : '手填大单元 · 新建';
     const footer = `
       <button class="btn btn-ghost" type="button" onclick="OfflineResources.wbExport()">⬇ 导出为 .md</button>
       <span class="res-toolbar-space"></span>
