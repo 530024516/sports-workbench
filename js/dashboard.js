@@ -706,12 +706,20 @@ function renderCharts() {
 // ==================== 初始渲染 ====================
 // 首屏先用已有数据画一次（可能为空），云端数据回来后整体重绘
 renderDashboardStats();
+renderSchedule();
 renderCharts();
 
+/* Store 就绪后重取并整体重绘（含本周课表） */
 Store.onReady(() => {
   refreshDashboardData();
   renderDashboardStats();
   renderSchedule();
   renderTodos();
   renderCharts();
+});
+
+/* Store.onReady 内部已监听 store:sync；这里再显式保证课表在任意同步后都会重渲染 */
+window.addEventListener('store:sync', () => {
+  refreshDashboardData();
+  renderSchedule();
 });

@@ -458,17 +458,56 @@ const SportsKB = {
 
   /* ============================ 数据读写 ============================ */
 
+  /** 真正的空知识库：只在用户主动载入示例时才填内容 */
+  emptyState(meta = {}) {
+    return {
+      version: 1, nodes: [], cards: [], checks: [], manual: [],
+      settings: { lastTab: 'system', createdAt: this.today() },
+      meta: { ...meta },
+    };
+  },
+
+  /** 仅管理员主动点击才载入示例；这不是启动行为，不会自动写库或推云 */
+  loadSampleData() {
+    if (!window.confirm('载入示例资料会写入当前知识库并同步云端，确定继续吗？')) return;
+    this.state = this.defaults();
+    this.state.meta = { ...(this.state.meta || {}), sampleLoadedAt: Date.now() };
+    const pending = this.save({ critical: true, label: '载入示例资料' });
+    this.render();
+    Promise.resolve(pending).then(result => {
+      if (result?.cloudOk === false) this.toast('示例资料已保存在本机，云端同步稍后重试。', 'error');
+      else this.toast('示例资料已载入。');
+    });
+  },
+
+  /** 管理员主动清空全部知识库：显式 allowEmpty + 永久清空标记 */
+  async clearAll() {
+    if (!window.confirm('确定清空整个知识库吗？节点、卡片、抽查、工作手册都会被删除，且此操作不可恢复。')) return;
+    this.state = this.emptyState({ clearedAt: Date.now() });
+    const pending = this.save({ critical: true, delete: true, allowEmpty: true, label: '知识库清空全部' });
+    this.ui.selectedNode = null;
+    this.ui.selectedCard = null;
+    this.render();
+    const result = await pending;
+    this.toast(result?.cloudOk === false ? '知识库已清空并保存在本机，云端同步稍后重试。' : '知识库已清空。');
+  },
+
+  /**
+   * 启动时归一化：绝不注入默认/示例数据。
+   * 之前这里在 raw 为空或数组全空时回退到 defaults()，正是「删空后示例又回来」的根源。
+   */
   normalize(raw) {
-    const base = this.defaults();
+    const base = this.emptyState();
     if (!raw || typeof raw !== 'object') return base;
-    const nodes = Array.isArray(raw.nodes) ? raw.nodes.map(item => this.normalizeNode(item)).filter(Boolean) : base.nodes;
-    const cards = Array.isArray(raw.cards) ? raw.cards.map(item => this.normalizeCard(item)).filter(Boolean) : base.cards;
+    const meta = { ...(raw.meta || {}) };
+    const nodes = Array.isArray(raw.nodes) ? raw.nodes.map(item => this.normalizeNode(item)).filter(Boolean) : [];
+    const cards = Array.isArray(raw.cards) ? raw.cards.map(item => this.normalizeCard(item)).filter(Boolean) : [];
     const checks = Array.isArray(raw.checks) ? raw.checks.map(item => this.normalizeCheck(item)).filter(Boolean) : [];
-    const manual = Array.isArray(raw.manual) ? raw.manual.map(item => this.normalizeManual(item)).filter(Boolean) : base.manual;
-    if (!nodes.length && !cards.length && !manual.length) return base;
+    const manual = Array.isArray(raw.manual) ? raw.manual.map(item => this.normalizeManual(item)).filter(Boolean) : [];
     return {
       version: 1, nodes, cards, checks, manual,
       settings: { ...base.settings, ...(raw.settings || {}) },
+      meta,
     };
   },
 
@@ -586,15 +625,31 @@ const SportsKB = {
 
   load() {
     if (typeof Store === 'undefined' || !Store || typeof Store.read !== 'function') {
-      if (!this.state) this.state = this.defaults();
+      if (!this.state) this.state = this.emptyState();
+      console.info('[体育知识库] 启动读取：Store 不可用，使用空状态（不注入示例、不自动恢复备份）');
       return this.state;
     }
     try {
-      this.state = this.normalize(Store.read(this.STORAGE_KEY, null));
+      const raw = Store.read(this.STORAGE_KEY, null);
+      this.state = this.normalize(raw);
+      const rawCounts = raw && typeof raw === 'object'
+        ? { nodes: raw.nodes?.length || 0, cards: raw.cards?.length || 0, manual: raw.manual?.length || 0 }
+        : { nodes: 0, cards: 0, manual: 0 };
+      console.info('[体育知识库] 启动读取', {
+        key: this.STORAGE_KEY,
+        rawCounts,
+        renderedCounts: {
+          nodes: this.state.nodes.length, cards: this.state.cards.length,
+          manual: this.state.manual.length,
+        },
+        clearedAt: this.state.meta?.clearedAt || 0,
+        autoSeeded: false,
+        autoRestored: false,
+      });
       return this.state;
     } catch (error) {
       console.error('[体育知识库] 读取失败，使用当前缓存：', error);
-      if (!this.state) this.state = this.defaults();
+      if (!this.state) this.state = this.emptyState();
       return this.state;
     }
   },
@@ -645,6 +700,7 @@ const SportsKB = {
       checks: this.state.checks.map(check => ({ ...check, note: trim(check.note) })),
       manual: this.state.manual.map(item => ({ ...item, content: trim(item.content) })),
       settings: this.state.settings || {},
+      meta: this.state.meta || {},
     };
   },
 
@@ -657,41 +713,64 @@ const SportsKB = {
     try {
       if (!this.state) return false;
       if (typeof Store === 'undefined' || !Store || typeof Store.write !== 'function') return false;
+      const isDelete = options.delete === true;
+      const allEmpty = !this.state.nodes.length && !this.state.cards.length
+        && !this.state.checks.length && !this.state.manual.length;
+      /* ✅ 删空最后一条时落永久清空标记；之后启动不再注入示例、不再恢复备份 */
+      if (isDelete && allEmpty) {
+        this.state.meta = { ...(this.state.meta || {}), clearedAt: this.state.meta?.clearedAt || Date.now() };
+      }
+      /* ✅ 用户新建了有效资料：解除清空标记，恢复正常保存/同步 */
+      let clearedAtRestored = false;
+      if (!isDelete && !allEmpty && this.state.meta?.clearedAt) {
+        delete this.state.meta.clearedAt;
+        clearedAtRestored = true;
+      }
       const packed = this.compact();
       const chars = JSON.stringify(packed).length;
       const detail = `${this.state.nodes.length} 节点 / ${this.state.cards.length} 卡片 / `
         + `${this.state.checks.length} 抽查 / ${this.state.manual.length} 手册，JSON 约 ${chars} 字符`;
-      const isDelete = options.delete === true;
-      const allEmpty = !this.state.nodes.length && !this.state.cards.length
-        && !this.state.checks.length && !this.state.manual.length;
 
       if (options.critical && typeof Store.writeCritical === 'function') {
-        /* 清空全部时显式 allowEmpty，避免被 Store 的空数据保护拦下 */
+        /* 删除一律显式 allowEmpty：删空最后一条时不能被空数据保护拦下 */
         const result = Store.writeCritical(this.STORAGE_KEY, packed, {
           label: options.label || '体育知识库',
-          allowEmpty: allEmpty || options.allowEmpty === true,
+          allowEmpty: isDelete || allEmpty || options.allowEmpty === true,
         });
         /* 必须在 write() 之后设标记：write() 会清掉旧的 clear/delete 标记 */
         if (isDelete && typeof Store.markDeletePending === 'function') {
           Store.markDeletePending(this.STORAGE_KEY, options.label || '体育知识库删除');
         }
-        Promise.resolve(result).then(confirmation => {
+        console.info(`[体育知识库] 已写入 Store(${this.STORAGE_KEY})（强一致）：${detail}；等待 /api/data POST 确认`);
+        /* 删除返回 Promise，调用方可等待云端确认；普通保存保持同步 boolean */
+        return Promise.resolve(result).then(confirmation => {
+          const cloudOk = confirmation?.ok !== false;
           if (confirmation?.ok === false && confirmation.adminRequired) {
             console.warn('[体育知识库] 当前游客态：删除只保存在本机，登录后由 Store 补传云端');
           }
-          if (isDelete && confirmation?.ok !== false && typeof Store.confirmDeletePending === 'function') {
-            Store.confirmDeletePending(this.STORAGE_KEY);
+          if (isDelete && cloudOk) {
+            if (typeof Store.confirmDeletePending === 'function') Store.confirmDeletePending(this.STORAGE_KEY);
+            if (allEmpty) {
+              if (typeof Store.markCleared === 'function') Store.markCleared(this.STORAGE_KEY, this.state.meta.clearedAt);
+              if (typeof Store.clearKeyResidue === 'function') Store.clearKeyResidue(this.STORAGE_KEY);
+            }
+          }
+          if (clearedAtRestored && cloudOk && typeof Store.unmarkCleared === 'function') {
+            Store.unmarkCleared(this.STORAGE_KEY);
+            console.info(`[体育知识库] 已新建资料，清除清空标记 ${this.STORAGE_KEY}`);
           }
           if (isDelete) {
-            console.info(`[体育知识库] 删除结果已${confirmation?.ok === false ? '保留在本机待补传' : '云端确认'}：${detail}`);
+            console.info(`[体育知识库] 删除结果已${cloudOk ? '云端确认' : '保留在本机待补传'}：${detail}`
+              + `${allEmpty ? `，永久清空标记 ${new Date(this.state.meta.clearedAt).toISOString()}` : ''}`);
           }
+          return { local: true, cloudOk, confirmation };
         }).catch(error => {
           console.warn('[体育知识库] 删除写入确认异常：', error);
+          return { local: true, cloudOk: false, error };
         });
-        console.info(`[体育知识库] 已写入 Store(${this.STORAGE_KEY})（强一致）：${detail}；`
-          + '等待 /api/data POST 确认');
       } else {
         Store.write(this.STORAGE_KEY, packed);
+        if (clearedAtRestored && typeof Store.unmarkCleared === 'function') Store.unmarkCleared(this.STORAGE_KEY);
         console.info(`[体育知识库] 已写入 Store(${this.STORAGE_KEY})：${detail}；云端同步由 Store 自动推送`);
       }
       return true;
@@ -870,7 +949,8 @@ const SportsKB = {
             <button class="kb-menu-item" onclick="SportsKB.aiOrganizeCards()">🗂️ 从资料里提炼卡片（AI）</button>
             <button class="kb-menu-item" onclick="document.getElementById('kbImportFile').click()">📥 导入知识包 JSON</button>
             <button class="kb-menu-item" onclick="SportsKB.exportPackage()">📤 导出整个知识库</button>
-            <button class="kb-menu-item" onclick="SportsKB.aiOrganizeCards()">📚 载入示例资料</button>
+            <button class="kb-menu-item" data-admin-only onclick="SportsKB.loadSampleData()">📚 载入示例资料</button>
+            <button class="kb-menu-item" data-admin-only onclick="SportsKB.clearAll()">🗑️ 清空整个知识库</button>
           </div>
         </div>
         <button type="button" class="kb-btn" onclick="document.getElementById('kbImportFile').click()">导入</button>
@@ -1684,7 +1764,7 @@ const SportsKB = {
     this.toast('已移动。');
   },
 
-  deleteNode(nodeId) {
+  async deleteNode(nodeId) {
     const node = this.state.nodes.find(item => item.id === nodeId);
     if (!node) return;
     if (!window.confirm(`删除「${node.title}」及其所有下级节点和卡片？此操作不可撤销。`)) return;
@@ -1693,9 +1773,10 @@ const SportsKB = {
     this.state.cards = this.state.cards.filter(card => !ids.has(card.nodeId));
     this.ui.selectedNode = null;
     console.info(`[体育知识库] 删除节点：${node.title}（连带 ${Math.max(0, ids.size - 1)} 个下级节点及其卡片）`);
-    this.save({ critical: true, delete: true, label: '知识库节点删除' });
+    const pending = this.save({ critical: true, delete: true, label: '知识库节点删除' });
     this.render();
-    this.toast('已删除。');
+    const result = await pending;
+    this.toast(result?.cloudOk === false ? '已删除并保存在本机，云端同步稍后重试。' : '已删除。');
   },
 
   batchCreateNodes() {
@@ -2127,18 +2208,19 @@ const SportsKB = {
     this.toast('已复制一张卡片。');
   },
 
-  deleteCard(cardId) {
+  async deleteCard(cardId) {
     const card = this.state.cards.find(item => item.id === cardId);
     if (!card || !window.confirm(`删除卡片「${card.title}」？`)) return;
     this.state.cards = this.state.cards.filter(item => item.id !== cardId);
     console.info(`[体育知识库] 删除卡片：${card.title}`);
-    this.save({ critical: true, delete: true, label: '知识库卡片删除' });
+    const pending = this.save({ critical: true, delete: true, label: '知识库卡片删除' });
     this.closeDropdowns();
     this.render();
     if (this.cardDetail?.cardId === cardId) {
       this.closeCardDetail(this.cardDetail.overlay?.querySelector?.('.modal-close'));
     }
-    this.toast('卡片已删除。');
+    const result = await pending;
+    this.toast(result?.cloudOk === false ? '卡片已删除并保存在本机，云端同步稍后重试。' : '卡片已删除。');
   },
 
   openMoveCardModal(cardId) {
@@ -2660,12 +2742,13 @@ const SportsKB = {
     this.toast('抽查记录已保存。');
   },
 
-  deleteCheck(id) {
+  async deleteCheck(id) {
     if (!window.confirm('删除这条抽查记录？')) return;
     this.state.checks = this.state.checks.filter(item => item.id !== id);
     console.info(`[体育知识库] 删除抽查记录：${id}`);
-    this.save({ critical: true, delete: true, label: '知识库抽查删除' });
+    const pending = this.save({ critical: true, delete: true, label: '知识库抽查删除' });
     this.render();
+    await pending;
   },
 
   generatePracticeAdviceForNode(nodeId) {
@@ -3722,13 +3805,14 @@ const SportsKB = {
     }
   },
 
-  deleteManual(id) {
+  async deleteManual(id) {
     const item = this.state.manual.find(entry => entry.id === id);
     if (!item || !window.confirm(`删除「${item.title}」？`)) return;
     this.state.manual = this.state.manual.filter(entry => entry.id !== id);
     console.info(`[体育知识库] 删除工作手册条目：${item.title}`);
-    this.save({ critical: true, delete: true, label: '知识库工作手册删除' });
+    const pending = this.save({ critical: true, delete: true, label: '知识库工作手册删除' });
     this.render();
+    await pending;
   },
 
   async copyManual(id) {

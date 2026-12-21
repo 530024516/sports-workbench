@@ -1,5 +1,12 @@
 /* 体育知识库 UI 浏览器验收 */
 const puppeteer = require('puppeteer');
+const fs = require('fs');
+
+const DOWNLOAD_DIR = '/tmp/pe-test-downloads';
+fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
+process.on('exit', () => {
+  try { fs.rmSync(DOWNLOAD_DIR, { recursive: true, force: true }); } catch (error) { /* 忽略 */ }
+});
 
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:5123';
 const SHOT = 'tests/e2e/knowledge-base-ui-pass.png';
@@ -55,6 +62,8 @@ async function saveManual(page) {
   const errors = [];
   const browser = await puppeteer.launch({ headless: 'new', args: ['--no-sandbox'] });
   const page = await browser.newPage();
+  const client = await page.createCDPSession();
+  await client.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: DOWNLOAD_DIR });
   page.on('dialog', dialog => dialog.accept());
   page.on('pageerror', error => errors.push(`pageerror: ${error.message}`));
   page.on('console', message => {
@@ -113,6 +122,14 @@ async function saveManual(page) {
   await page.goto(`${BASE}/knowledge-base.html`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.SportsKB && document.querySelector('.kb-page'));
   await new Promise(resolve => setTimeout(resolve, 500));
+  /* 应用启动不再自动注入示例：E2E 显式准备一份测试数据 */
+  await page.evaluate(() => {
+    if (!SportsKB.state.nodes.length) {
+      SportsKB.state = SportsKB.defaults();
+      SportsKB.save();
+      SportsKB.render();
+    }
+  });
 
   const initial = await page.evaluate(() => ({
     title: document.querySelector('.kb-header h1')?.textContent,
@@ -133,16 +150,20 @@ async function saveManual(page) {
   await page.screenshot({ path: SHOT, fullPage: true });
 
   // 折叠/展开：标题切换、底部展开/收起
-  const firstParentId = await page.evaluate(() => document.querySelector('#kbTree .kb-tree-row').dataset.nodeId);
+  const firstParentId = await page.evaluate(() => {
+    const parent = SportsKB.state.nodes.find(node =>
+      SportsKB.state.nodes.some(child => child.parentId === node.id));
+    return parent.id;
+  });
   await page.evaluate(id => document.querySelector(`.kb-tree-row[data-node-id="${id}"] .kb-tree-title`).click(), firstParentId);
   await new Promise(resolve => setTimeout(resolve, 160));
-  const collapsedRows = await page.evaluate(() => document.querySelectorAll('#kbTree .kb-tree-row').length);
-  assert(collapsedRows < initial.treeRows, '点击父节点标题未收起下级');
+  const expandedRows = await page.evaluate(() => document.querySelectorAll('#kbTree .kb-tree-row').length);
+  assert(expandedRows > initial.treeRows, '点击父节点标题未展开下级');
   assert(await page.evaluate(id => SportsKB.ui.selectedNode === id, firstParentId), '点击标题未选中节点');
   assert(await page.evaluate(id => document.querySelector('.kb-detail-head')?.textContent.includes(SportsKB.state.nodes.find(node => node.id === id).title), firstParentId), '点击标题后详情未切换');
   await page.evaluate(id => document.querySelector(`.kb-tree-row[data-node-id="${id}"] .kb-tree-title`).click(), firstParentId);
   await new Promise(resolve => setTimeout(resolve, 160));
-  assert(await page.evaluate(() => document.querySelectorAll('#kbTree .kb-tree-row').length) === initial.treeRows, '再次点击标题未展开下级');
+  assert(await page.evaluate(() => document.querySelectorAll('#kbTree .kb-tree-row').length) === initial.treeRows, '再次点击标题未收起下级');
 
   await clickByText(page, '.kb-tree-footer-actions .kb-tree-action', '展开');
   await new Promise(resolve => setTimeout(resolve, 180));
@@ -150,7 +171,7 @@ async function saveManual(page) {
   await clickByText(page, '.kb-tree-footer-actions .kb-tree-action', '收起');
   await new Promise(resolve => setTimeout(resolve, 180));
   const collapsedAllRows = await page.evaluate(() => document.querySelectorAll('#kbTree .kb-tree-row').length);
-  assert(collapsedAllRows < initial.treeRows, '收起按钮未只保留顶层');
+  assert(collapsedAllRows === initial.treeRows, '收起按钮未只保留顶层');
   await clickByText(page, '.kb-tree-footer-actions .kb-tree-action', '展开');
   await new Promise(resolve => setTimeout(resolve, 180));
 
@@ -1202,6 +1223,80 @@ async function saveManual(page) {
     '设备 B 的 AI 助手未读到知识库上下文');
   await pageB.screenshot({ path: 'tests/e2e/knowledge-base-cross-device.png', fullPage: true });
   await contextB.close();
+
+  // 新设备 C：云端只有带 clearedAt 的空快照，不应出现默认/示例数据
+  const contextC = await browser.createBrowserContext();
+  const pageC = await contextC.newPage();
+  let clearedPostPayload = '';
+  let clearedCloudValue = {
+    version: 1, nodes: [], cards: [], checks: [], manual: [], settings: {},
+    meta: { clearedAt: Date.now() - 1000 },
+  };
+  await pageC.setRequestInterception(true);
+  pageC.on('request', request => {
+    if (request.url().includes('/api/data')) {
+      if (request.method() === 'GET') {
+        request.respond({
+          status: 200, contentType: 'application/json',
+          body: JSON.stringify({ mode: 'supabase', data: { pe_sports_kb_v1: clearedCloudValue }, partial: false }),
+        });
+      } else {
+        clearedPostPayload = request.postData() || '';
+        try {
+          const body = JSON.parse(clearedPostPayload);
+          if (body.key === 'pe_sports_kb_v1' && body.value) clearedCloudValue = body.value;
+        } catch (error) { /* 忽略 */ }
+        request.respond({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+      }
+      return;
+    }
+    request.continue();
+  });
+  await pageC.evaluateOnNewDocument(() => {
+    localStorage.setItem('isAdmin', 'true');
+    localStorage.setItem('pe_admin_password', 'x');
+    localStorage.setItem('pe_guest_permissions_v1', JSON.stringify({
+      enabled: true,
+      modules: {
+        home: true, sportsMeet: true, fitness: true, lessons: true, unitDesign: true,
+        teamTraining: true, offlineResources: true, knowledgeBase: true,
+        fitnessAssistant: true, aiAssistant: true, localWorkspace: true,
+      },
+      allowExport: true, allowPrint: true, allowAI: true, showHomeStats: true,
+    }));
+  });
+  await pageC.goto(`${BASE}/knowledge-base.html`, { waitUntil: 'domcontentloaded' });
+  await pageC.waitForFunction(() => window.SportsKB && document.querySelector('.kb-page'));
+  await new Promise(resolve => setTimeout(resolve, 600));
+  const clearedState = await pageC.evaluate(() => ({
+    nodes: SportsKB.state.nodes.length,
+    cards: SportsKB.state.cards.length,
+    manual: SportsKB.state.manual.length,
+    clearedAt: SportsKB.state.meta?.clearedAt || 0,
+    sampleTitles: SportsKB.state.manual.map(item => item.title),
+  }));
+  assert(clearedState.nodes === 0 && clearedState.cards === 0 && clearedState.manual === 0,
+    `跨设备 clearedAt 后仍出现数据：${JSON.stringify(clearedState)}`);
+  assert(clearedState.clearedAt > 0, '跨设备未读到云端 clearedAt');
+  assert(!clearedState.sampleTitles.some(title => title.includes('优质课')), '跨设备出现了示例资料');
+
+  await pageC.evaluate(() => {
+    SportsKB.state.nodes.push(SportsKB.normalizeNode({ id: 'kb-after-clear', title: '清空后新建的节点' }));
+    SportsKB.save();
+  });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const afterNew = await pageC.evaluate(() => ({
+    meta: SportsKB.state.meta?.clearedAt || 0,
+    stored: Store.read('pe_sports_kb_v1', {})?.meta?.clearedAt || 0,
+    marker: localStorage.getItem('pe_store_cleared_v1::pe_sports_kb_v1'),
+  }));
+  assert(!afterNew.meta && !afterNew.stored && !afterNew.marker, `新建后 clearedAt 未清除：${JSON.stringify(afterNew)}`);
+  assert(!clearedPostPayload.includes('clearedAt'), '新建后云端快照仍携带 clearedAt');
+  await pageC.reload({ waitUntil: 'domcontentloaded' });
+  await pageC.waitForFunction(() => window.SportsKB);
+  assert(await pageC.evaluate(() => SportsKB.state.nodes.some(node => node.id === 'kb-after-clear')),
+    '新建节点刷新后未保留');
+  await contextC.close();
 
   assert(errors.length === 0, `页面报错：${errors.join(' | ')}`);
   console.log(JSON.stringify({ initial: { tabs: initial.tabs, nodes: initial.nodes, cards: initial.cards }, persisted, mobile, errors }, null, 2));

@@ -280,6 +280,11 @@ const PURGE_SIGNAL_TTL_MS = 10000;
  * 页面又长回来。现在清空意图同步落盘，刷新后 start() 会恢复它。
  */
 const CLEAR_MARKER_PREFIX = 'pe_store_clear_v1::';
+/**
+ * ✅ 「已清空」永久标记：与「清空中」不同，它表示用户明确清空过，
+ * 之后任何默认数据 / 备份 / 云端旧快照都不许把数据再种回来。
+ */
+const CLEARED_MARKER_PREFIX = 'pe_store_cleared_v1::';
 // 整体判定为"未连接"后的定时重连（有上限，不会无限重试）
 // ⚡ 线上（Vercel 冷启动慢）8 秒一发太密：拉长到 30 秒，并主要靠窗口 focus 事件驱动补一次。
 const MAX_RECONNECT = 3;
@@ -342,6 +347,14 @@ const Store = {
    *    旧数据会一路复活回来 —— 那正是这次要根治的毛病。
    */
   _pendingClearKeys: new Map(),
+  /**
+   * 🗑️ 删除保护：key → { at, confirmedAt }。
+   * 与 _pendingClearKeys 配合：这里专门记录"用户点删除的时刻"，
+   * _applyCloud 收到早于该时刻的云端快照时直接忽略，避免旧数据回灌。
+   */
+  deletingKeys: new Map(),
+  /** ✅ 已清空标记（永不过期，除非用户主动重新载入数据）：key → clearedAt */
+  clearedKeys: new Map(),
   // 清空云端失败后的后台补清定时器：key → timer
   _clearRetryTimers: new Map(),
   // 上一次同步的防污染报告：{ protected, refused, healed }，供 _logOverwrite 打印
@@ -1388,6 +1401,7 @@ const Store = {
       const changed = this._applyCloud(payload.data, {
         failedKeys,
         partial: payload.partial === true,   // 分阶段读取：没返回的键绝不能当成「云端空」
+        payload,                              // 供删除保护比较云端快照时间戳
       });
       /* 回写本地镜像：只写「这次真正变了」的键 + 云端已删除（缓存为 null）的键。
          ⚠️ 不再全量回写：多个 iframe 共享同一份 localStorage，一个缓存还是旧值的兄弟
@@ -1582,6 +1596,8 @@ const Store = {
         protectedKeys.push(key);
         return;
       }
+      /* 🗑️ 删除保护：云端快照早于本地删除时刻（或还没确认删除）时一律不覆盖 */
+      if (this._isStaleCloudSnapshot(key, options, protectedKeys)) return;
       const current = this.cache.get(key);
       /* ⛔ 空值锁作废：
          这把锁护的是一份【空】数据（多半是页面初始化时把空快照写回了共享存储）。
@@ -1633,6 +1649,13 @@ const Store = {
       }
       const next = data[key] === undefined ? null : data[key];
       const cloudEmpty = this._isEmptyValue(next);
+      /* ✅ 已清空标记：云端旧快照（早于清空时间）一律不复活；更新的快照才允许落地 */
+      const clearedAt = this.isCleared(key);
+      if (clearedAt && !cloudEmpty && this._cloudSnapshotTime(key, options.payload) <= clearedAt) {
+        protectedKeys.push(key);
+        console.log(`[Store] ✅ ${key} 已被用户清空，忽略云端旧快照（清空于 ${new Date(clearedAt).toISOString()}）`);
+        return;
+      }
       const localHasData = !this._isEmptyValue(current);
       /* 🗑️ 大单元「防云端覆盖强锁」已随架构解耦下线：
          pe_big_unit_design_v1 现在只在 localStorage 里，云端结果根本不会遍历到它
@@ -1750,6 +1773,7 @@ const Store = {
    * 上锁 + 立即重试，保证推送期间云端旧（空）数据也别想再覆盖本地。
    */
   _pushBackToCloud(key, value) {
+    if (this.isCleared(key)) return;                // ✅ 已清空：绝不把旧本地数据反推回云端
     if (this.isLocalOnly(key)) return;             // 🏠 仅本机草稿：绝不反推云端
     if (this._readOnlyPull) return;                // ⛔ 纯拉取模式：绝不向云端发送任何修改
     if (this._cloudPaused) return;                 // ⏸ 暂停期间不上锁、不推送
@@ -2354,7 +2378,12 @@ const Store = {
   _hasContent(key, value) {
     if (this._isCountableMeetKey(key)) return this._countOf(value) > 0;
     if (Array.isArray(value)) return value.length > 0;
-    if (this._isPlainObject(value)) return Object.keys(value).length > 0;
+    if (this._isPlainObject(value)) {
+      /* ✅ 空知识库也要携带 meta.clearedAt 上云：
+         否则跨浏览器时云端那一行被删掉，新设备读不到清空事实，又可能走默认/备份恢复。 */
+      if (value.meta?.clearedAt) return true;
+      return Object.keys(value).length > 0;
+    }
     return Boolean(value) && String(value).trim() !== '';
   },
 
@@ -2456,6 +2485,7 @@ const Store = {
     try {
       MEET_DATA_KEYS.filter(key => this._isMeetKey(key)).forEach(key => {
         if (options.key && key !== options.key) return;
+        if (this.isCleared(key)) return;           // ✅ 已清空：备份也不许自动恢复
         if (this._isClearPending(key)) return;         // 正在清空：备份也不许复活旧数据
         const slot = this._readBackupSlot(key);
         if (!slot) return;
@@ -2815,6 +2845,13 @@ const Store = {
     }
     locks.forEach(lockKey => {
       const key = lockKey.slice(UNCONFIRMED_LOCK_PREFIX.length);
+      /* ✅ 已清空的键：历史未确认锁一律作废，绝不把旧快照重新推回云端 */
+      if (this.isCleared(key)) {
+        try { localStorage.removeItem(lockKey); } catch (error) { /* 忽略 */ }
+        this._pendingWrites.delete(key);
+        this._deferredWrites.delete(key);
+        return;
+      }
       /* 🗑️ 旧版本给已退役模块留过云端保护锁：直接删掉，绝不恢复成待写队列补推。 */
       if (this.isRetiredKey(key)) {
         this._purgeRetiredLocalKey(key);
@@ -3445,8 +3482,10 @@ const Store = {
    * 与 writeCritical 的 critical 锁配合：锁护到云端确认，标记再护一小段沉降期。
    */
   markDeletePending(key, label = '') {
-    this._setClearMarker(key, { at: Date.now(), ttl: 60 * 1000, delete: true, label });
-    console.log(`[Store] 🛡️ ${key} 删除保护已开启（${label || key}）`);
+    const at = Date.now();
+    this.deletingKeys.set(key, { at });
+    this._setClearMarker(key, { at, ttl: 60 * 1000, delete: true, label });
+    console.log(`[Store] 🛡️ ${key} 删除保护已开启（${label || key}），删除时间戳 ${new Date(at).toISOString()}`);
     return { ok: true };
   },
 
@@ -3454,8 +3493,93 @@ const Store = {
   confirmDeletePending(key) {
     const entry = this._pendingClearKeys.get(key);
     if (!entry || entry.delete !== true) return { ok: false };
-    this._setClearMarker(key, { ...entry, confirmedAt: Date.now() });
+    const confirmedAt = Date.now();
+    this._setClearMarker(key, { ...entry, confirmedAt });
+    const marker = this.deletingKeys.get(key);
+    if (marker) this.deletingKeys.set(key, { ...marker, confirmedAt });
     console.log(`[Store] ✅ ${key} 删除已云端确认，进入 10 秒沉降期`);
+    return { ok: true };
+  },
+
+  /** 云端快照是否早于本地删除：未确认一律忽略；有时间戳时只放行更新的快照 */
+  _isStaleCloudSnapshot(key, options = {}, protectedKeys = []) {
+    const marker = this.deletingKeys.get(key);
+    if (!marker) return false;
+    if (marker.confirmedAt && Date.now() - marker.confirmedAt > CLEAR_SETTLE_MS) {
+      this.deletingKeys.delete(key);
+      return false;
+    }
+    const cloudTime = this._cloudSnapshotTime(key, options.payload);
+    if (cloudTime && cloudTime > marker.at) return false;
+    protectedKeys.push(key);
+    console.log(`[Store] 🛡️ ${key} 删除保护生效：忽略云端旧快照`
+      + `（本地删除 ${new Date(marker.at).toISOString()}`
+      + `${cloudTime ? `，云端 ${new Date(cloudTime).toISOString()}` : '，云端无时间戳'}）`);
+    return true;
+  },
+
+  _cloudSnapshotTime(key, payload) {
+    const candidates = [
+      payload?.updatedAt?.[key],
+      payload?.timestamps?.[key],
+      payload?.meta?.[key]?.updatedAt,
+      payload?.data?.[key]?.updatedAt,
+      typeof payload?.updatedAt === 'number' ? payload.updatedAt : null,
+    ];
+    for (const value of candidates) {
+      const time = typeof value === 'number' ? value : Date.parse(value);
+      if (Number.isFinite(time) && time > 0) return time;
+    }
+    return 0;
+  },
+
+  /** ✅ 用户明确清空过：写入永久标记，默认数据 / 备份 / 旧快照一律不许复活 */
+  markCleared(key, at = Date.now()) {
+    this.clearedKeys.set(key, at);
+    try { localStorage.setItem(`${CLEARED_MARKER_PREFIX}${key}`, JSON.stringify({ at })); } catch (error) { /* 忽略 */ }
+    console.log(`[Store] ✅ ${key} 已标记为空（清空时间 ${new Date(at).toISOString()}），不再自动恢复`);
+    return { ok: true };
+  },
+
+  isCleared(key) {
+    if (this.clearedKeys.has(key)) return this.clearedKeys.get(key);
+    try {
+      const raw = localStorage.getItem(`${CLEARED_MARKER_PREFIX}${key}`);
+      if (!raw) return 0;
+      const at = JSON.parse(raw)?.at || 0;
+      if (at) this.clearedKeys.set(key, at);
+      return at;
+    } catch (error) { return 0; }
+  },
+
+  unmarkCleared(key) {
+    this.clearedKeys.delete(key);
+    try { localStorage.removeItem(`${CLEARED_MARKER_PREFIX}${key}`); } catch (error) { /* 忽略 */ }
+  },
+
+  /**
+   * 清空/删空后清理该键的本地残留，避免旧备份 / 未确认锁 / 旧快照反推回来。
+   * 注意：不删除「已清空」标记本身。
+   */
+  clearKeyResidue(key) {
+    const candidates = [
+      `${key}__local_backup`, `${key}__step_backup`, this._lockKeyOf(key),
+      `${CLEAR_MARKER_PREFIX}${key}`, this._backupKeyOf(key),
+    ];
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+        const raw = localStorage.key(i);
+        if (raw && (raw.startsWith(`${key}__`) || raw.endsWith(`::${key}`))) candidates.push(raw);
+      }
+      candidates.forEach(item => localStorage.removeItem(item));
+    } catch (error) { /* 忽略 */ }
+    this._pendingWrites.delete(key);
+    this._failedWrites.delete(key);
+    this._deferredWrites.delete(key);
+    this._pendingClearKeys.delete(key);
+    this.deletingKeys.delete(key);
+    this._localWrites.delete(key);
+    console.log(`[Store] 🧹 ${key} 的本地备份 / 未确认锁 / 旧快照已清理`);
     return { ok: true };
   },
 
@@ -3486,6 +3610,9 @@ const Store = {
           continue;
         }
         this._pendingClearKeys.set(key, entry);
+        if (entry?.delete === true) {
+          this.deletingKeys.set(key, { at: entry.at, confirmedAt: entry.confirmedAt });
+        }
       }
     } catch (error) { /* 忽略 */ }
   },
@@ -3822,6 +3949,7 @@ const Store = {
     this._failedWrites.clear();
     this._deferredWrites.clear();
     this._pendingClearKeys.clear();
+    this.deletingKeys.clear();
     this._localWrites.clear();
     this._viewPins.clear();
     this._viewPinEpoch = 0;

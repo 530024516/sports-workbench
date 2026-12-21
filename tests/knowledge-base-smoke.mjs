@@ -42,8 +42,12 @@ function includes(text, word, message) { assert(String(text).includes(word), mes
 let memory = {};
 let savedLesson = null;
 let aiRequestType = '';
-let storeCalls = { write: [], writeCritical: [], marks: [], confirms: [] };
+let storeCalls = { write: [], writeCritical: [], marks: [], confirms: [], residues: [] };
+let deletingKeys = new Map();
+let clearedKeys = new Map();
 global.Store = {
+  deletingKeys,
+  clearedKeys,
   read: key => (key in memory ? memory[key] : null),
   write: (key, value) => {
     storeCalls.write.push({ key, value });
@@ -54,8 +58,19 @@ global.Store = {
     memory[key] = JSON.parse(JSON.stringify(value));
     return { ok: true };
   },
-  markDeletePending: (key, label) => { storeCalls.marks.push({ key, label }); },
-  confirmDeletePending: key => { storeCalls.confirms.push(key); },
+  markDeletePending: (key, label) => {
+    storeCalls.marks.push({ key, label });
+    deletingKeys.set(key, { at: Date.now() });
+  },
+  confirmDeletePending: key => {
+    storeCalls.confirms.push(key);
+    const marker = deletingKeys.get(key);
+    if (marker) deletingKeys.set(key, { ...marker, confirmedAt: Date.now() });
+  },
+  markCleared: (key, at) => { clearedKeys.set(key, at); },
+  unmarkCleared: key => { clearedKeys.delete(key); },
+  isCleared: key => clearedKeys.get(key) || 0,
+  clearKeyResidue: key => { storeCalls.residues.push(key); return { ok: true }; },
   onReady: () => () => {},
 };
 global.window = { confirm: () => true, location: { href: '' } };
@@ -111,7 +126,9 @@ function fresh() {
   memory = {};
   savedLesson = null;
   aiRequestType = '';
-  storeCalls = { write: [], writeCritical: [], marks: [], confirms: [] };
+  storeCalls = { write: [], writeCritical: [], marks: [], confirms: [], residues: [] };
+  deletingKeys = new Map();
+  clearedKeys = new Map();
   SportsKB.state = SportsKB.defaults();
   SportsKB.ui.selectedNode = null;
   SportsKB.ui.expanded = {};
@@ -487,9 +504,12 @@ await test('⑩-b 删除节点/卡片/手册：主数据移除并强一致落库
   const criticalWrites = storeCalls.writeCritical.filter(call => call.key === SportsKB.STORAGE_KEY);
   equal(criticalWrites.length, 3, '三次删除都应走 writeCritical 强一致写入');
   assert(criticalWrites.every(call => call.options?.label), '删除写入应带标签便于排障');
+  assert(criticalWrites.every(call => call.options.allowEmpty === true), '删除必须显式 allowEmpty');
   equal(storeCalls.marks.length, 3, '删除时应开启旧快照防回灌保护');
+  assert(deletingKeys.has(SportsKB.STORAGE_KEY), '删除时记录本地删除时间戳');
   await new Promise(resolve => setTimeout(resolve, 0));
   equal(storeCalls.confirms.length, 3, '云端确认后应切到短沉降期');
+  assert(deletingKeys.get(SportsKB.STORAGE_KEY)?.confirmedAt, '云端确认后保留时间戳进入沉降期');
 
   const stored = global.Store.read(SportsKB.STORAGE_KEY, {});
   assert(!stored.nodes.some(item => item.id === node.id)
@@ -497,15 +517,68 @@ await test('⑩-b 删除节点/卡片/手册：主数据移除并强一致落库
     && !stored.manual.some(item => item.id === manual.id), '删除结果已写入持久化数据');
 });
 
-await test('⑩-c 清空全部知识库：显式 allowEmpty 不被空数据保护拦截', () => {
+await test('⑩-c 清空全部知识库：显式 allowEmpty + 永久清空标记 + 清残留', async () => {
   const state = fresh();
   state.nodes = [];
   state.cards = [];
   state.checks = [];
   state.manual = [];
-  assert(SportsKB.save({ critical: true, delete: true, label: '清空知识库' }), '清空保存应成功');
+  const pending = SportsKB.save({ critical: true, delete: true, label: '清空知识库' });
+  assert(pending, '清空保存应返回可等待对象');
   const last = storeCalls.writeCritical.filter(call => call.key === SportsKB.STORAGE_KEY).pop();
   assert(last && last.options.allowEmpty === true, '清空全部必须显式声明 allowEmpty');
+  const result = await pending;
+  assert(result.cloudOk, '清空应等待云端确认');
+  assert(state.meta?.clearedAt > 0, '清空后写入 meta.clearedAt');
+  assert(clearedKeys.has(SportsKB.STORAGE_KEY), '云端确认后落永久清空标记');
+  assert(storeCalls.residues.includes(SportsKB.STORAGE_KEY), '清空后清理本地备份/锁残留');
+});
+
+await test('⑩-d 空数据不再自动注入示例', () => {
+  fresh();
+  const empty = SportsKB.normalize(null);
+  equal(empty.nodes.length + empty.cards.length + empty.manual.length, 0, '无数据时保持为空');
+  const emptyRaw = SportsKB.normalize({ nodes: [], cards: [], checks: [], manual: [] });
+  equal(emptyRaw.nodes.length + emptyRaw.cards.length + emptyRaw.manual.length, 0, '空数组不再回退示例');
+  memory[SportsKB.STORAGE_KEY] = { nodes: [], cards: [], checks: [], manual: [] };
+  SportsKB.state = null;
+  SportsKB.load();
+  equal(SportsKB.state.nodes.length + SportsKB.state.cards.length + SportsKB.state.manual.length, 0,
+    '启动加载空数据不注入示例');
+  assert(!SportsKB.state.nodes.some(item => item.title.includes('优质课')), '不出现示例工作手册');
+});
+
+await test('⑩-e 清空标记跨设备：云端带 clearedAt，新建后解除', async () => {
+  const state = fresh();
+  state.nodes = [];
+  state.cards = [];
+  state.checks = [];
+  state.manual = [];
+  state.meta = { clearedAt: 123456 };
+  const pending = SportsKB.save({ critical: true, delete: true, allowEmpty: true, label: '清空知识库' });
+  const write = storeCalls.writeCritical.filter(call => call.key === SportsKB.STORAGE_KEY).pop();
+  assert(write.value.nodes.length === 0 && write.value.cards.length === 0 && write.value.manual.length === 0,
+    '云端写入必须是空数据');
+  assert(write.value.meta.clearedAt === 123456, '云端快照必须携带 meta.clearedAt');
+  await pending;
+
+  /* 换浏览器：只拿到云端这份空快照，不应恢复示例 */
+  memory[SportsKB.STORAGE_KEY] = JSON.parse(JSON.stringify(write.value));
+  SportsKB.state = null;
+  SportsKB.load();
+  equal(SportsKB.state.nodes.length + SportsKB.state.cards.length + SportsKB.state.manual.length, 0,
+    '跨设备读取 clearedAt 后保持为空');
+  equal(SportsKB.state.meta.clearedAt, 123456, '跨设备保留 clearedAt');
+  assert(!SportsKB.state.manual.some(item => item.title.includes('优质课')), '跨设备不出现示例');
+
+  /* 用户新建有效节点：清除标记并正常同步 */
+  SportsKB.state.nodes.push(SportsKB.normalizeNode({ id: 'N-NEW', title: '新建节点' }));
+  SportsKB.save();
+  assert(!SportsKB.state.meta.clearedAt, '新建后内存中的 clearedAt 被清除');
+  assert(!clearedKeys.has(SportsKB.STORAGE_KEY), '新建后本地清空标记被解除');
+  const stored = global.Store.read(SportsKB.STORAGE_KEY, {});
+  assert(!stored.meta?.clearedAt, '新建后写入云端的数据不再带 clearedAt');
+  assert(stored.nodes.some(item => item.id === 'N-NEW'), '新建节点已持久化');
 });
 
 await test('⑪ AI 助手知识库胶囊检索新模块', () => {
@@ -738,7 +811,20 @@ await test('⑳ 首页本周课表：键配置、旧格式兼容与诊断', () =
   includes(DATA_SOURCE, 'courseName', '兼容数组格式的 courseName 字段');
   includes(DASHBOARD_SOURCE, 'logScheduleDiagnostics', '首页打印课表读取/转换诊断');
   includes(DASHBOARD_SOURCE, 'maybeFallbackWeekMode', '单双周无数据时自动回退到有数据的一周');
+  includes(DASHBOARD_SOURCE, "window.addEventListener('store:sync'", '课表显式监听 store:sync');
+  includes(DASHBOARD_SOURCE, 'Store.onReady(() => {', '课表在 Store 就绪后重绘');
   includes(DASHBOARD_SOURCE, "if (node.querySelector('#scheduleGrid')) return", '游客态不隐藏课表');
+  includes(STORE_SOURCE, 'deletingKeys', 'Store 维护删除时间戳保护表');
+  includes(STORE_SOURCE, '_isStaleCloudSnapshot', '云端旧快照按时间戳忽略');
+  includes(STORE_SOURCE, 'confirmDeletePending', '云端确认后才解除删除保护');
+  includes(STORE_SOURCE, 'CLEARED_MARKER_PREFIX', 'Store 持久化已清空标记');
+  includes(STORE_SOURCE, 'clearKeyResidue', 'Store 支持清理备份/锁残留');
+  includes(STORE_SOURCE, 'value.meta?.clearedAt', '携带 clearedAt 的空快照可写云端');
+  includes(KB_SOURCE, 'unmarkCleared', '新建资料后解除清空标记');
+  includes(KB_SOURCE, 'loadSampleData', '示例资料只能用户主动载入');
+  includes(KB_SOURCE, 'clearAll', '提供管理员清空入口');
+  assert(!/if \(!nodes\.length && !cards\.length && !manual\.length\) return base/.test(KB_SOURCE),
+    '启动归一化不得因空数据回退到示例');
 });
 
 const failed = results.filter(item => !item.ok);
