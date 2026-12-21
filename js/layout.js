@@ -158,6 +158,10 @@ const Layout = {
           <button class="topbar-btn admin-topbar-btn" type="button" id="adminToggleBtn"
                   aria-label="管理员登录" title="登录后可新增 / 编辑 / 删除数据"
                   onclick="Auth.toggle()">🔒 管理员登录</button>
+          <span class="topbar-admin-status" id="adminStatus" hidden style="display:none">✓ 已登录 · 管理员</span>
+          <button class="topbar-btn admin-topbar-btn admin-logout-btn" type="button" id="adminLogoutBtn"
+                  aria-label="退出登录" title="退出管理员模式（回到游客只读）"
+                  hidden style="display:none" onclick="Auth.requestLogout()">退出登录</button>
           <div class="topbar-date">
             <span>📅</span>
             <span>${dateStr} ${weekStr}</span>
@@ -242,6 +246,12 @@ const Layout = {
         </div>
       </div>
     `;
+
+    /* 顶栏是这里重建的：必须立刻用真实登录态重刷一次，
+       否则晚于 Auth.init() 渲染的页面会停在「管理员登录」。 */
+    try {
+      if (typeof Auth !== 'undefined' && typeof Auth.renderAuthUI === 'function') Auth.renderAuthUI();
+    } catch (error) { /* 忽略 */ }
 
     this.bindMobileNav(root);
     this.bindSidebarTooltip(root);
@@ -659,25 +669,32 @@ const GuestPermissions = {
     if (!app) return;
     const label = this.MODULE_LABELS[moduleKey] || '此模块';
     app.innerHTML = `
-      <aside class="sidebar" id="appSidebar">
-        <div class="sidebar-brand">
-          <div class="logo">🏃</div><span class="brand-text">体育老师工作台</span>
-        </div>
-        <nav class="sidebar-nav">${this.navHTML()}</nav>
-        <div class="sidebar-footer">
-          <a class="nav-item nav-root-item" href="index.html" data-tip="返回首页">
-            <span class="nav-icon">🏠</span><span class="nav-text">返回首页</span>
-          </a>
-        </div>
-      </aside>
-      <div class="main-shell">
-        <div class="guest-no-access">
-          <div class="guest-no-access-icon">🔒</div>
-          <h2>游客暂无权限查看此模块</h2>
-          <p>「${this.escapeHTML(label)}」未对游客开放，请联系管理员开启权限。</p>
-          <a class="btn btn-primary" href="index.html">返回首页</a>
+      <div class="app-layout">
+        <aside class="sidebar" id="appSidebar">
+          <div class="sidebar-brand">
+            <div class="logo">🏃</div><span class="brand-text">体育老师工作台</span>
+          </div>
+          <nav class="sidebar-nav">${this.navHTML()}</nav>
+          <div class="sidebar-footer">
+            <a class="nav-item nav-root-item" href="index.html" data-tip="返回首页">
+              <span class="nav-icon">🏠</span><span class="nav-text">返回首页</span>
+            </a>
+          </div>
+        </aside>
+        <div class="main-area">
+          ${Layout.topbarHTML('无权限访问', '首页')}
+          <div class="guest-no-access">
+            <div class="guest-no-access-icon">🔒</div>
+            <h2>游客暂无权限查看此模块</h2>
+            <p>「${this.escapeHTML(label)}」未对游客开放，请联系管理员开启权限。</p>
+            <a class="btn btn-primary" href="index.html">返回首页</a>
+          </div>
         </div>
       </div>`;
+    /* 无权限页也保留顶栏登录入口，退出后仍可就地重新登录 */
+    try {
+      if (typeof Auth !== 'undefined' && typeof Auth.refreshTopbar === 'function') Auth.refreshTopbar();
+    } catch (error) { /* 忽略 */ }
     try { document.title = '无权限访问 - 体育老师工作台'; } catch (error) { /* 忽略 */ }
   },
 
@@ -774,6 +791,10 @@ function showModal(title, bodyHTML, footerHTML = '', overlayClass = '') {
   overlay.addEventListener('click', e => {
     if (e.target === overlay) closeModal(overlay.querySelector('.modal-close'));
   });
+  /* 弹窗里的按钮是后插进来的，插入后按当前权限刷一次（不再靠 MutationObserver） */
+  try {
+    if (typeof Auth !== 'undefined' && typeof Auth.renderAuthUI === 'function') Auth.renderAuthUI();
+  } catch (error) { /* 忽略 */ }
   return overlay;
 }
 

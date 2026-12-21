@@ -18,7 +18,7 @@
 const Auth = {
   FLAG_KEY: 'isAdmin',
   PASSWORD_KEY: 'pe_admin_password',
-  _observer: null,
+  LOGOUT_CONFIRM: '确定退出管理员模式吗？退出后将回到游客只读模式。',
   _toastAt: 0,
   _modalOpen: false,
 
@@ -71,7 +71,7 @@ const Auth = {
         this.setAdmin(value);
         this.toast('已进入管理员模式', 'success');
         this.closeLoginModal();
-        this.refresh();
+        this.syncAuthState();
         return true;
       }
       if (data.adminConfigured === false) {
@@ -89,13 +89,26 @@ const Auth = {
   logout() {
     this.clearAdmin();
     this.toast('已退出管理员模式（游客只读）', 'success');
-    this.refresh();
+    this.syncAuthState();
+  },
+
+  /**
+   * 顶栏【退出登录】入口：先二次确认，取消则保持登录。
+   * 确认后走 logout()，里面会 refresh() → 刷新权限、导航与当前页面守卫。
+   */
+  requestLogout() {
+    const confirmed = (typeof window !== 'undefined' && typeof window.confirm === 'function')
+      ? window.confirm(this.LOGOUT_CONFIRM)
+      : true;
+    if (!confirmed) return false;
+    this.logout();
+    return true;
   },
 
   /** 顶栏按钮点击入口（唯一允许弹登录框的地方） */
   toggle() {
     if (this.isAdmin()) {
-      this.logout();
+      this.requestLogout();
       return;
     }
     this.openLoginModal(true);
@@ -169,32 +182,62 @@ const Auth = {
       `<div class="admin-login">
          <p class="admin-login-tip">请输入管理员密码，登录后可新增 / 编辑 / 删除数据。</p>
          <label class="admin-login-label" for="adminPasswordInput">管理员密码</label>
-         <input id="adminPasswordInput" class="admin-login-input" type="password"
-           autocomplete="current-password" placeholder="输入管理员密码"
-           onkeydown="if(event.key==='Enter')Auth.submitLogin()">
+         <div class="admin-login-field">
+           <input id="adminPasswordInput" class="admin-login-input" type="password"
+             autocomplete="current-password" placeholder="输入管理员密码"
+             onkeydown="if(event.key==='Enter')Auth.submitLogin()">
+           <button class="admin-login-eye" type="button" id="adminPasswordToggle"
+             aria-label="显示密码" title="显示密码"
+             onclick="Auth.togglePasswordVisibility()">👁</button>
+         </div>
        </div>`,
       `<button class="btn btn-secondary" type="button" onclick="Auth.closeLoginModal()">取消</button>
        <button class="btn btn-primary" type="button" id="adminLoginSubmit" onclick="Auth.submitLogin()">登录</button>`,
+      'admin-login-modal',
     );
     try { document.getElementById('adminPasswordInput')?.focus(); } catch (error) { /* 忽略 */ }
+  },
+
+  /** 密码框右侧 👁 / 🙈：切换明文，不改密码本身 */
+  togglePasswordVisibility() {
+    const input = document.getElementById('adminPasswordInput');
+    const button = document.getElementById('adminPasswordToggle');
+    if (!input) return;
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    if (button) {
+      button.textContent = show ? '🙈' : '👁';
+      button.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+      button.title = show ? '隐藏密码' : '显示密码';
+    }
+    try { input.focus(); } catch (error) { /* 忽略 */ }
   },
 
   async submitLogin() {
     const input = document.getElementById('adminPasswordInput');
     const button = document.getElementById('adminLoginSubmit');
     const password = input?.value || '';
+    /* 空密码直接提示，不发请求，也不进入加载态 */
+    if (!String(password).trim()) {
+      this.toast('请输入管理员密码', 'error');
+      try { input?.focus(); } catch (error) { /* 忽略 */ }
+      return;
+    }
     if (button) {
       button.disabled = true;
-      button.textContent = '验证中…';
+      button.textContent = '登录中…';
     }
     const ok = await this.login(password);
     if (button) {
       button.disabled = false;
       button.textContent = '登录';
     }
+    /* 失败不清空密码，方便用户改一两个字符直接重试 */
     if (!ok && input) {
-      input.value = '';
-      input.focus();
+      try {
+        input.focus();
+        input.select?.();
+      } catch (error) { /* 忽略 */ }
     }
   },
 
@@ -266,6 +309,9 @@ const Auth = {
     'OfflineResources.downloadResourceMarkdown', 'OfflineResources.downloadTemplate',
     'OfflineResources.renderPage', 'OfflineResources.closeModals', 'Layout.toggleNavigationGroup',
     'Layout.openDisplaySettings', 'continueLessonWithAI_READONLY',
+    /* 登录弹窗是"门"本身：游客必须能点，绝不能被 submit* 写操作规则误伤 */
+    'Auth.submitLogin', 'Auth.closeLoginModal', 'Auth.togglePasswordVisibility',
+    'Auth.requestLogout', 'Auth.toggle',
   ]),
 
   /** 从元素的 onclick 里取出动作名 */
@@ -316,6 +362,11 @@ const Auth = {
     });
     nodes.forEach(node => {
       if (node.tagName === 'SCRIPT' || node.tagName === 'STYLE') return;
+      /* 登录弹窗是游客进入管理员模式的唯一入口：里面的按钮一律不参与
+         admin-only 隐藏（否则 submitLogin 会被 submit* 规则误伤，只剩「取消」）。 */
+      try {
+        if (node.closest?.('.admin-login-modal')) return;
+      } catch (error) { /* 忽略 */ }
       if (node.getAttribute?.('data-admin-checked') === stamp) return;
 
       const forced = node.hasAttribute('data-admin-only');
@@ -331,23 +382,57 @@ const Auth = {
     });
   },
 
-  /** 顶栏按钮：🔒 管理员登录 / 🔓 退出管理 */
+  /**
+   * 顶栏状态：
+   *   游客 → 只显示【🔒 管理员登录】
+   *   管理员 → 绿色【✓ 已登录 · 管理员】 + 独立【退出登录】按钮
+   */
   refreshTopbar() {
-    const button = document.getElementById('adminToggleBtn');
-    if (button) {
-      const admin = this.isAdmin();
-      button.hidden = false;
-      button.style.display = '';
-      button.textContent = admin ? '🔓 退出管理' : '🔒 管理员登录';
-      button.title = admin ? '退出管理员模式（回到游客只读）' : '登录后可新增 / 编辑 / 删除数据';
-      button.classList.toggle('is-admin', admin);
+    const admin = this.isAdmin();
+    const loginButton = document.getElementById('adminToggleBtn');
+    if (loginButton) {
+      loginButton.hidden = admin;
+      loginButton.style.display = admin ? 'none' : '';
+      loginButton.textContent = '🔒 管理员登录';
+      loginButton.title = '登录后可新增 / 编辑 / 删除数据';
+      loginButton.classList.remove('is-admin');
+    }
+    const status = document.getElementById('adminStatus');
+    if (status) {
+      status.hidden = !admin;
+      status.style.display = admin ? '' : 'none';
+      status.textContent = '✓ 已登录 · 管理员';
+    }
+    const logoutButton = document.getElementById('adminLogoutBtn');
+    if (logoutButton) {
+      logoutButton.hidden = !admin;
+      logoutButton.style.display = admin ? '' : 'none';
+      logoutButton.textContent = '退出登录';
+      logoutButton.title = '退出管理员模式（回到游客只读）';
     }
   },
 
-  /** 一次刷新到位：按钮 + 界面 */
-  refresh() {
+  /**
+   * 只按当前 state 重绘 UI：顶栏 + 写操作按钮 + 游客能力按钮。
+   * Layout.init() 重建顶栏后、showModal() 插入弹窗后都会调用，
+   * 保证"后画出来的 DOM"不会停留在旧的登录态。
+   */
+  renderAuthUI() {
     this.refreshTopbar();
     this.applyAdminUI();
+    try {
+      if (typeof GuestPermissions !== 'undefined' && typeof GuestPermissions.applyOperations === 'function') {
+        GuestPermissions.applyOperations();
+      }
+    } catch (error) { /* 忽略 */ }
+  },
+
+  /**
+   * 统一登录态同步入口：重新读 localStorage → 重绘全部页面。
+   * 首次加载 / 登录 / 退出 / pageshow / visibilitychange / storage 都走这里。
+   */
+  syncAuthState() {
+    this.renderAuthUI();
     try {
       if (typeof GuestPermissions !== 'undefined' && typeof GuestPermissions.refresh === 'function') {
         GuestPermissions.refresh();
@@ -355,6 +440,11 @@ const Auth = {
     } catch (error) {
       console.warn('[Auth] 游客权限刷新失败：', error);
     }
+  },
+
+  /** 兼容旧调用 */
+  refresh() {
+    this.syncAuthState();
   },
 
   toast(message, type = 'error') {
@@ -368,8 +458,8 @@ const Auth = {
   /* ------------------------------ 启动 ------------------------------ */
 
   init() {
-    this.refreshTopbar();
-    this.applyAdminUI();
+    /* 首次加载：统一从 localStorage 读状态并渲染 */
+    this.syncAuthState();
     /* 记住"用户刚刚动过手"：
        用来区分【用户主动点的写操作】（该给提示）和【后台自动流程】（该静默）。 */
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -377,32 +467,31 @@ const Auth = {
         document.addEventListener(type, () => this._markUserAction(), true);
       });
     }
-    // 页面内容是动态渲染的（表格行、弹窗按钮都是后插进来的），
-    // 所以挂一个 MutationObserver：DOM 一变就按权限重新刷一遍
-    if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && !this._observer) {
-      let timer = null;
-      this._observer = new MutationObserver(() => {
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => {
-          this.applyAdminUI();
-          try {
-            if (typeof GuestPermissions !== 'undefined' && typeof GuestPermissions.applyOperations === 'function') {
-              GuestPermissions.applyOperations();
-            }
-          } catch (error) { /* 忽略 */ }
-        }, 60);
-      });
-      this._observer.observe(document.body, { childList: true, subtree: true });
-    }
+    /* 不再用 MutationObserver 持续监听：
+       顶栏由 Layout.init() / showModal() 主动回调；
+       动态数据交给 Store.onReady 事件驱动刷新，避免长任务卡顿。 */
+    try {
+      if (typeof Store !== 'undefined' && typeof Store.onReady === 'function') {
+        Store.onReady(() => this.renderAuthUI());
+      }
+    } catch (error) { /* 忽略 */ }
   },
 };
 
-/* 其它标签页登录/退出时，本页跟着变（多个 Tab 同时开着） */
+/* 多页面 / 多标签页登录态同步：
+   storage = 同源其它标签页改了登录态；pageshow/focus/visibilitychange = 切回本页（含 bfcache）。 */
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', event => {
     if ([Auth.FLAG_KEY, Auth.PASSWORD_KEY].includes(event.key)
-        || event.key === 'pe_guest_permissions_v1') Auth.refresh();
+        || event.key === 'pe_guest_permissions_v1') Auth.syncAuthState();
   });
+  window.addEventListener('pageshow', () => Auth.syncAuthState());
+  window.addEventListener('focus', () => Auth.syncAuthState());
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) Auth.syncAuthState();
+    });
+  }
 }
 
 if (typeof document !== 'undefined') {

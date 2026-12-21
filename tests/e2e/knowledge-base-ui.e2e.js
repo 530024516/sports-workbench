@@ -743,12 +743,15 @@ async function saveManual(page) {
     active: document.querySelector('#kbManualFormTypes .kb-pill.active')?.dataset.type || '',
     activeBlack: getComputedStyle(document.querySelector('#kbManualFormTypes .kb-pill.active')).backgroundColor,
     hint: document.querySelector('.kb-type-hint')?.textContent || '',
-    favorite: document.querySelector('.kb-check-row label')?.textContent.trim() || '',
+    noFavCheckbox: !document.querySelector('.kb-check-row, #kbManualFav'),
+    footer: [...document.querySelectorAll('.kb-manual-modal .modal-footer .btn')].map(node => node.textContent.trim()),
   }));
   assert(basicModal.title === '新建资料', '基础类型弹窗标题不符');
   assert(basicModal.pills.join(',') === '要点,流程,清单,模板,文稿' && basicModal.active === '要点', '类型胶囊不符');
   assert(basicModal.activeBlack.includes('17, 18, 24'), '选中类型不是黑底');
-  assert(basicModal.hint.includes('要求、条件、注意事项') && basicModal.favorite.includes('收藏'), '类型说明或收藏标签不符');
+  assert(basicModal.hint.includes('要求、条件、注意事项'), '类型说明不符');
+  assert(basicModal.noFavCheckbox, '工作手册弹窗仍有收藏复选框');
+  assert(basicModal.footer.join(',') === '取消,保存', `底部按钮不符：${basicModal.footer.join(',')}`);
   await page.screenshot({ path: MANUAL_BASIC_MODAL_SHOT });
   await page.evaluate(() => {
     localStorage.removeItem('isAdmin');
@@ -785,6 +788,39 @@ async function saveManual(page) {
     return { id: item?.id, type: item?.type, items: item?.items?.length || 0, progress: item?.progress };
   });
   assert(checklistState.type === '清单' && checklistState.items === 12 && checklistState.progress === 0, '清单未按条保存');
+
+  const manualFavBefore = await page.evaluate(() => SportsKB.manualCounts('收藏'));
+  assert(await page.evaluate(id => {
+    const item = SportsKB.state.manual.find(entry => entry.id === id);
+    const row = [...document.querySelectorAll('.kb-manual-row')]
+      .find(node => node.querySelector('.kb-manual-title')?.textContent === '浏览器测试清单');
+    return item && !item.favorite && row?.querySelector('.kb-manual-star')?.textContent.trim() === '☆';
+  }, checklistState.id), '新建资料默认未收藏且星标为空心');
+  await page.evaluate(id => {
+    const row = [...document.querySelectorAll('.kb-manual-row')]
+      .find(node => node.querySelector('.kb-manual-title')?.textContent === '浏览器测试清单');
+    row?.querySelector('.kb-manual-star')?.click();
+  }, checklistState.id);
+  assert(await page.evaluate((id, before) => {
+    const item = SportsKB.state.manual.find(entry => entry.id === id);
+    const row = [...document.querySelectorAll('.kb-manual-row')]
+      .find(node => node.querySelector('.kb-manual-title')?.textContent === '浏览器测试清单');
+    const stored = window.Store?.read('pe_sports_kb_v1', {})?.manual || [];
+    return item?.favorite && row?.querySelector('.kb-manual-star')?.textContent.trim() === '★'
+      && SportsKB.manualCounts('收藏') === before + 1
+      && stored.some(entry => entry.id === id && entry.favorite);
+  }, checklistState.id, manualFavBefore), '星标收藏、计数与 Store 持久化失败');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.SportsKB);
+  await page.evaluate(() => SportsKB.setTab('manual'));
+  assert(await page.evaluate(id => {
+    const item = SportsKB.state.manual.find(entry => entry.id === id);
+    const row = [...document.querySelectorAll('.kb-manual-row')]
+      .find(node => node.querySelector('.kb-manual-title')?.textContent === '浏览器测试清单');
+    return item?.favorite && row?.querySelector('.kb-manual-star')?.textContent.trim() === '★';
+  }, checklistState.id), '刷新后收藏状态未保留');
+  await page.evaluate(id => SportsKB.toggleManualFav(id), checklistState.id);
+
   await page.evaluate(id => {
     for (let index = 0; index < 4; index += 1) SportsKB.toggleManualItem(id, index);
   }, checklistState.id);

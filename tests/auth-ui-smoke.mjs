@@ -5,9 +5,11 @@
  *   ① 默认游客：isAdmin() 为 false
  *   ② 游客模式下，写操作按钮（保存 / 删除 / 生成 / 清空 / 编辑 / 导入）被隐藏
  *   ③ 游客模式下，读操作按钮（导出 / 打印 / 查看 / 切换视图）继续显示
- *   ④ 登录后按钮恢复显示，顶栏变成【🔓 退出管理】
+ *   ④ 登录后写操作按钮恢复，顶栏变成绿色【✓ 已登录 · 管理员】+【退出登录】
  *   ⑤ 请求拦截：游客写请求直接不发（抛「请先登录管理员」）；管理员自动带 X-Admin-Password
  *   ⑥ Store 底层同样拦：游客调用 Store.write() 不会发出任何 POST
+ *   ⑦ 登录弹窗：密码显隐 / 空密码不请求 / 加载态「登录中…」/ 失败保留密码
+ *   ⑧ 退出登录二次确认：取消保持登录，确认后清除状态
  */
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -82,6 +84,8 @@ function createEnv({ isAdmin = false, password = 'secret-pw' } = {}) {
   const storage = new Map();
   const toasts = [];
   const fetches = [];
+  const modals = [];
+  let confirmResult = true;
   if (isAdmin) {
     storage.set('isAdmin', 'true');
     storage.set('pe_admin_password', password);
@@ -116,6 +120,20 @@ function createEnv({ isAdmin = false, password = 'secret-pw' } = {}) {
     return node;
   });
 
+  /* 登录弹窗与顶栏状态节点 */
+  [
+    { id: 'adminToggleBtn', text: '🔒 管理员登录' },
+    { id: 'adminPasswordInput', tag: 'INPUT' },
+    { id: 'adminLoginSubmit', text: '登录' },
+    { id: 'adminPasswordToggle' },
+    { id: 'adminStatus', tag: 'SPAN' },
+    { id: 'adminLogoutBtn' },
+  ].forEach(item => {
+    const node = makeNode(item.id, { tag: item.tag });
+    if (item.text) node.textContent = item.text;
+    nodes.set(item.id, node);
+  });
+
   const documentStub = {
     readyState: 'complete',
     getElementById: id => nodes.get(id) || null,
@@ -142,6 +160,7 @@ function createEnv({ isAdmin = false, password = 'secret-pw' } = {}) {
   win.top = win;
   win.CustomEvent = CustomEvent;
   win.fetch = originalFetch;
+  win.confirm = () => confirmResult;
   win.addEventListener('storage', () => {});
 
   const sandbox = {
@@ -151,8 +170,12 @@ function createEnv({ isAdmin = false, password = 'secret-pw' } = {}) {
     console: { log() {}, warn() {}, error() {} },
     setTimeout, clearTimeout,
     CustomEvent, Event, MutationObserver: undefined,
+    fetch: (...args) => win.fetch(...args),
     showToast: (message, type) => toasts.push({ message, type }),
-    showModal: () => makeNode('overlay'),
+    showModal: (title, body, footer) => {
+      modals.push({ title, body, footer });
+      return makeNode('overlay');
+    },
     closeModal: () => {},
   };
   sandbox.globalThis = sandbox;
@@ -161,7 +184,8 @@ function createEnv({ isAdmin = false, password = 'secret-pw' } = {}) {
   const Auth = sandbox.__Auth;
 
   return {
-    Auth, win, toasts, fetches, buttons, storage,
+    Auth, win, toasts, fetches, modals, buttons, storage,
+    setConfirm: value => { confirmResult = value; },
     node: id => nodes.get(id),
     isHidden: id => {
       const node = nodes.get(id);
@@ -193,14 +217,26 @@ await test('③ 游客模式：导出 / 打印 / 查看 / 切换视图 继续显
     .forEach(id => assert(!env.isHidden(id), `${id} 属于读操作，游客必须能看`));
 });
 
-await test('④ 登录后写操作按钮恢复，顶栏变成【🔓 退出管理】', () => {
+await test('④ 登录后写操作按钮恢复，顶栏显示绿色已登录 + 独立退出按钮', () => {
   const env = createEnv({ isAdmin: true });
   env.Auth.applyAdminUI();
   ['btnSave', 'btnDelete', 'btnGenerate', 'btnPurge']
     .forEach(id => assert(!env.isHidden(id), `管理员模式下 ${id} 必须显示`));
   env.Auth.refreshTopbar();
-  const button = env.node('adminToggleBtn');
-  if (button) equal(button.textContent, '🔓 退出管理', '顶栏按钮要显示退出');
+  equal(env.node('adminToggleBtn').style.display, 'none', '管理员模式隐藏登录按钮');
+  equal(env.node('adminStatus').textContent, '✓ 已登录 · 管理员', '显示绿色已登录状态');
+  equal(env.node('adminStatus').style.display, '', '已登录状态必须可见');
+  equal(env.node('adminLogoutBtn').textContent, '退出登录', '显示独立退出按钮');
+  equal(env.node('adminLogoutBtn').style.display, '', '退出按钮必须可见');
+});
+
+await test('④-b 游客顶栏只显示【🔒 管理员登录】', () => {
+  const env = createEnv();
+  env.Auth.refreshTopbar();
+  equal(env.node('adminToggleBtn').textContent, '🔒 管理员登录', '游客保持登录入口');
+  equal(env.node('adminToggleBtn').style.display, '', '登录按钮必须可见');
+  equal(env.node('adminStatus').style.display, 'none', '游客不显示已登录状态');
+  equal(env.node('adminLogoutBtn').style.display, 'none', '游客不显示退出按钮');
 });
 
 await test('⑤ 游客发写请求 → 直接拦在发送前（抛「请先登录管理员」）', () => {
@@ -267,6 +303,80 @@ await test('⑦ 游客写请求（Store 底层）→ 不会发出任何 POST', a
   }
   assert(rejected, '游客的写请求必须被拒');
   equal(calls.length, 0, '绝不能向后端发出任何请求');
+});
+
+await test('⑧ 登录弹窗：标题/说明/密码框/取消/登录主按钮 + 显隐按钮', () => {
+  const env = createEnv();
+  env.Auth.openLoginModal(true);
+  equal(env.modals.length, 1, '只弹一个登录框');
+  const modal = env.modals[0];
+  assert(modal.title.includes('登录工作台'), '保留标题');
+  assert(modal.body.includes('请输入管理员密码'), '保留说明');
+  assert(modal.body.includes('adminPasswordInput'), '保留密码框');
+  assert(modal.body.includes('adminPasswordToggle'), '有密码显隐按钮');
+  assert(modal.body.includes("event.key==='Enter'"), 'Enter 提交');
+  assert(modal.footer.includes('取消'), '保留取消按钮');
+  assert(modal.footer.includes('adminLoginSubmit') && modal.footer.includes('登录'), '有【登录】主按钮');
+  equal(env.Auth.isWriteAction('Auth.submitLogin'), false, '登录按钮不能被 submit* 规则当写操作隐藏');
+  equal(env.Auth.isWriteAction('Auth.closeLoginModal'), false, '取消按钮不能被误伤');
+
+  const input = env.node('adminPasswordInput');
+  const eye = env.node('adminPasswordToggle');
+  input.type = 'password';
+  input.value = 'secret';
+  env.Auth.togglePasswordVisibility();
+  equal(input.type, 'text', '点👁后显示明文');
+  equal(eye.textContent, '🙈', '显隐图标切换');
+  env.Auth.togglePasswordVisibility();
+  equal(input.type, 'password', '再点恢复密文');
+  equal(input.value, 'secret', '显隐操作不改密码');
+});
+
+await test('⑨ 空密码：只提示，不发请求，不进入加载态', async () => {
+  const env = createEnv();
+  env.node('adminPasswordInput').value = '   ';
+  await env.Auth.submitLogin();
+  equal(env.fetches.length, 0, '空密码绝不发请求');
+  equal(env.node('adminLoginSubmit').textContent, '登录', '空密码不进入加载态');
+  assert(env.toasts.some(item => item.message.includes('请输入管理员密码')), '给出空密码提示');
+});
+
+await test('⑩ 加载态「登录中…」+ 失败保留密码', async () => {
+  const env = createEnv();
+  let resolveFetch = null;
+  env.win.fetch = (url, init) => {
+    env.fetches.push({ url, init });
+    return new Promise(resolve => {
+      resolveFetch = () => resolve({
+        ok: true, status: 200, json: async () => ({ ok: false, error: '密码错误' }),
+      });
+    });
+  };
+  const input = env.node('adminPasswordInput');
+  const button = env.node('adminLoginSubmit');
+  input.value = 'wrong-pw';
+  const pending = env.Auth.submitLogin();
+  equal(button.textContent, '登录中…', '加载中文案必须是「登录中…」');
+  equal(button.disabled, true, '加载中禁用登录按钮');
+  resolveFetch();
+  await pending;
+  equal(button.textContent, '登录', '加载结束恢复文案');
+  equal(button.disabled, false, '加载结束恢复可点');
+  equal(input.value, 'wrong-pw', '失败不清空密码');
+  assert(env.toasts.some(item => item.message.includes('密码错误')), '显示服务端错误提示');
+  equal(env.Auth.isAdmin(), false, '失败不进入管理员模式');
+});
+
+await test('⑪ 退出登录二次确认：取消保持登录，确认后清除状态', () => {
+  const env = createEnv({ isAdmin: true });
+  env.setConfirm(false);
+  equal(env.Auth.requestLogout(), false, '取消返回 false');
+  equal(env.Auth.isAdmin(), true, '取消后仍保持登录');
+  env.setConfirm(true);
+  equal(env.Auth.requestLogout(), true, '确认返回 true');
+  equal(env.Auth.isAdmin(), false, '确认后清除登录状态');
+  equal(env.Auth.getPassword(), '', '确认后清除密码');
+  assert(env.toasts.some(item => item.message.includes('已退出管理员模式')), '退出后给出提示');
 });
 
 const failed = results.filter(item => !item.ok);

@@ -1434,18 +1434,13 @@
   object-fit: cover;
 }
 
-.kb-field.kb-check-row label {
+/* 工作手册弹窗：底部只保留【取消】【保存】，右对齐并排，无多余占位 */
+.kb-manual-modal .modal-footer {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0;
-}
-
-.kb-field.kb-check-row input[type="checkbox"] {
-  width: 14px;
-  height: 14px;
-  flex: 0 0 auto;
-  margin: 0;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: nowrap;
 }
 
 .kb-empty {

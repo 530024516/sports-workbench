@@ -503,6 +503,13 @@ body.sidebar-collapsed .sidebar .user-mini {
 }
 
 /* ========== 管理员登录 / 退出（顶栏） ========== */
+/* hidden 属性优先：避免旧 DOM / bfcache 把状态标签或退出按钮错误留在顶栏 */
+.topbar-admin-status[hidden],
+.admin-logout-btn[hidden],
+#adminToggleBtn[hidden] {
+  display: none !important;
+}
+
 .admin-topbar-btn {
   width: auto;
   height: 32px;
@@ -522,11 +529,67 @@ body.sidebar-collapsed .sidebar .user-mini {
   background: var(--primary-100, #fff2e8);
 }
 
-/* 已登录：绿色描边，一眼看出当前是管理员 */
-.admin-topbar-btn.is-admin {
-  border-color: var(--success);
-  color: var(--success);
+/* 已登录：绿色状态标签 + 独立退出按钮 */
+.topbar-admin-status {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(6, 167, 125, 0.35);
+  border-radius: 14px;
+  background: rgba(6, 167, 125, 0.12);
+  color: var(--success, #06a77d);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.admin-logout-btn {
+  border-color: rgba(6, 167, 125, 0.45);
+  color: var(--success, #06a77d);
+}
+
+.admin-logout-btn:hover {
+  border-color: var(--success, #06a77d);
+  color: var(--success, #06a77d);
   background: rgba(6, 167, 125, 0.08);
+}
+
+/* 登录弹窗底部：取消 / 登录 右对齐并排，登录用深色实心主按钮 */
+.admin-login-modal .modal {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;             /* 底部按钮区固定可见，内容超长时只滚 body */
+}
+
+.admin-login-modal .modal-body {
+  overflow-y: auto;
+}
+
+.admin-login-modal .modal-footer {
+  flex-shrink: 0;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+}
+
+.admin-login-modal .modal-footer .btn {
+  display: inline-flex;
+  visibility: visible;
+  min-width: 88px;
+  justify-content: center;
+}
+
+.admin-login-modal .modal-footer .btn-primary {
+  background: #111827;
+  color: #fff;
+  border: 1px solid #111827;
+}
+
+.admin-login-modal .modal-footer .btn-primary:hover:not(:disabled) {
+  background: #000;
+  border-color: #000;
 }
 
 .admin-login {
@@ -553,9 +616,15 @@ body.sidebar-collapsed .sidebar .user-mini {
   color: var(--text-secondary);
 }
 
+.admin-login-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
 .admin-login-input {
   width: 100%;
-  padding: 10px 12px;
+  padding: 10px 44px 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-card);
@@ -570,6 +639,27 @@ body.sidebar-collapsed .sidebar .user-mini {
   box-shadow: 0 0 0 3px rgba(232, 93, 4, 0.12);
 }
 
+.admin-login-eye {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.admin-login-eye:hover {
+  background: var(--bg-hover);
+  color: var(--primary);
+}
+
 @media (max-width: 768px) {
   .admin-topbar-btn {
     height: 34px;
@@ -577,10 +667,14 @@ body.sidebar-collapsed .sidebar .user-mini {
     font-size: 12px;
   }
 
-  .admin-topbar-btn.is-admin {
-    font-size: 0;              /* 窄屏只留图标，避免顶栏挤爆 */
-    gap: 0;
-    padding: 0 10px;
+  .topbar-admin-status {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .admin-logout-btn {
+    padding: 0 8px;
   }
 }
 

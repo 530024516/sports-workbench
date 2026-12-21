@@ -131,7 +131,10 @@ await test('① 页面、导航与样式入口齐备', () => {
   includes(KB_SOURCE, 'markdownToHTML', '文稿与计划总结支持 Markdown 渲染');
   includes(KB_SOURCE, 'compressImage', '成果证书图片压缩后保存');
   includes(CSS_SOURCE, '.kb-new-menu', '类型菜单样式存在');
-  includes(CSS_SOURCE, '.kb-check-row label', '收藏复选框左对齐样式存在');
+  includes(CSS_SOURCE, '.kb-manual-modal .modal-footer', '工作手册弹窗底部按钮对齐样式存在');
+  assert(!KB_SOURCE.includes('kbManualFav'), '工作手册弹窗不再有收藏复选框');
+  assert(!KB_SOURCE.includes('manualFavoriteField'), '收藏字段生成函数已删除');
+  includes(KB_SOURCE, 'favorite: existing ? Boolean(existing.favorite) : false', '编辑保留收藏、新建默认未收藏');
   includes(KB_SOURCE, 'MANUAL_CATEGORY_GROUPS', '工作手册分类分组存在');
   includes(KB_SOURCE, 'MANUAL_CATEGORY_ALIASES', '旧分类别名映射存在');
   includes(KB_SOURCE, 'renderManualSidebar', '分组侧边栏渲染存在');
@@ -410,10 +413,27 @@ await test('⑩ 工作手册：新建、截止日期与近期要办', () => {
     kbManualTitle: '区级优质课申报', kbManualCategory: '教学比赛/优质课',
     kbManualContent: '- 备课\n- 试教\n- 提交材料', kbManualDue: SportsKB.today(5),
     kbManualLink: '', kbManualTags: '优质课,待核对',
-  }, { kbManualFav: true }, [], { manual: '清单' });
+  }, {}, [], { manual: '清单' });
   SportsKB.saveManualModal('', {});
   const item = state.manual.find(entry => entry.title === '区级优质课申报');
-  assert(item && item.type === '清单' && item.favorite, '新建资料成功');
+  assert(item && item.type === '清单' && !item.favorite, '新建资料默认未收藏');
+  const favCountBefore = SportsKB.manualCounts('收藏');
+  SportsKB.toggleManualFav(item.id);
+  assert(item.favorite && SportsKB.manualCounts('收藏') === favCountBefore + 1, '星标切换后收藏计数实时更新');
+  assert((global.Store.read(SportsKB.STORAGE_KEY, {}).manual || [])
+    .some(entry => entry.id === item.id && entry.favorite), '收藏状态写入 Store');
+  SportsKB.ui.manualCategory = '收藏';
+  assert(SportsKB.filteredManual().some(entry => entry.id === item.id), '收藏分类可筛选到新资料');
+  SportsKB.toggleManualFav(item.id);
+  assert(!item.favorite && SportsKB.manualCounts('收藏') === favCountBefore, '取消收藏后计数恢复');
+  SportsKB.toggleManualFav(item.id);
+  mockInputs({
+    kbManualTitle: '区级优质课申报', kbManualCategory: '教学比赛/优质课',
+    kbManualContent: '- 备课\n- 试教\n- 提交材料', kbManualDue: SportsKB.today(5),
+    kbManualLink: '', kbManualTags: '优质课,待核对',
+  }, {}, [], { manual: '清单' });
+  SportsKB.saveManualModal(item.id, {});
+  assert(item.favorite, '编辑已有资料保留原收藏状态');
   assert(item.tags.includes('待核对'), '标签保存');
   assert(SportsKB.manualCounts('近期要办') >= 1, '近期要办计数包含新资料');
   SportsKB.ui.manualCategory = '近期要办';

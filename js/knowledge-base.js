@@ -3207,7 +3207,10 @@ const SportsKB = {
     const item = this.state.manual.find(entry => entry.id === id);
     if (!item) return;
     item.favorite = !item.favorite;
-    this.save();
+    const saved = this.save();
+    console.info(`[体育知识库] 工作手册收藏切换：${item.title} → ${item.favorite ? '已收藏' : '未收藏'}`
+      + `${saved ? '（已写入 Store 并同步云端）' : '（本机保存失败）'}`);
+    /* 立即刷新星标、左侧「收藏」计数与当前筛选结果 */
     this.render();
   },
 
@@ -3226,10 +3229,6 @@ const SportsKB = {
     const selected = item?.category || this.manualDefaultCategory(type);
     return `<select id="kbManualCategory">${this.MANUAL_CATEGORIES.map(category => `
       <option ${category === selected ? 'selected' : ''}>${this.escapeHTML(category)}</option>`).join('')}</select>`;
-  },
-
-  manualFavoriteField(item) {
-    return `<div class="kb-field full kb-check-row"><label><input type="checkbox" id="kbManualFav" ${item?.favorite ? 'checked' : ''}> 收藏</label></div>`;
   },
 
   manualPills(groupId, hiddenId, options, active) {
@@ -3270,8 +3269,11 @@ const SportsKB = {
   switchManualFormType(button) {
     const type = button?.dataset?.type;
     if (!this.MANUAL_BASIC_TYPES.includes(type)) return;
+    /* 弹窗里已无收藏复选框；切换类型时从原资料继承收藏状态，新建则保持 false */
+    const editingId = this.ui._manualEditingId || '';
+    const original = editingId ? this.state.manual.find(entry => entry.id === editingId) : null;
     const draft = {
-      id: this.ui._manualEditingId || '',
+      id: editingId,
       type,
       title: this.value('kbManualTitle'),
       category: this.value('kbManualCategory'),
@@ -3279,7 +3281,7 @@ const SportsKB = {
       due: this.value('kbManualDue'),
       link: this.value('kbManualLink'),
       tags: this.value('kbManualTags').split(/[、,，]/).map(item => item.trim()).filter(Boolean),
-      favorite: this.checked('kbManualFav'),
+      favorite: original ? Boolean(original.favorite) : false,
     };
     const overlay = button?.closest?.('.modal-overlay');
     closeModal(button);
@@ -3303,7 +3305,6 @@ const SportsKB = {
     const title = this.manualFormField('标题 *', `<input id="kbManualTitle" value="${this.escapeHTML(item?.title || '')}" placeholder="${type === '成果' ? '如：区体育优质课评比 / 优秀教练员 / 论文' : ''}">`);
     const category = this.manualFormField('分类', this.manualCategorySelect(item, type));
     const tags = this.manualFormField('标签', `<input id="kbManualTags" value="${this.escapeHTML((item?.tags || []).join('、'))}" placeholder="选填，用逗号隔开">`, true);
-    const favorite = this.manualFavoriteField(item);
     const hiddenType = `<input type="hidden" id="kbManualType" value="${this.escapeHTML(type)}">`;
     const contentField = (label, placeholder, rows = 7) => this.manualFormField(label,
       `<textarea id="kbManualContent" placeholder="${this.escapeHTML(placeholder)}">${this.escapeHTML(item?.content || '')}</textarea>`, true);
@@ -3333,7 +3334,7 @@ const SportsKB = {
       const due = this.manualFormField('截止日期（选填）', `<input type="date" id="kbManualDue" value="${this.escapeHTML(item?.due || '')}">`);
       const link = this.manualFormField('相关链接', `<input id="kbManualLink" value="${this.escapeHTML(item?.link || '')}" placeholder="选填，如申报系统的网址">`);
       body = `${hiddenType}<div class="kb-form-grid">${typePills}${title}${category}
-        ${contentField(config.label, config.placeholder)}${due}${link}${tags}${favorite}</div>`;
+        ${contentField(config.label, config.placeholder)}${due}${link}${tags}</div>`;
     } else if (type === '记录') {
       const isTalk = recordKind !== 'contact';
       modalTitle = item ? (isTalk ? '编辑谈心谈话记录' : '编辑家校沟通记录')
@@ -3357,7 +3358,7 @@ const SportsKB = {
         ${contentField(isTalk ? '谈话内容 *' : '沟通内容 *', isTalk ? '老师说了什么，学生怎么回应' : '沟通了什么，家长怎么反馈')}
         ${this.manualFormField(isTalk ? '学生的表现和态度' : '家长反馈 / 学生表现', `<textarea id="kbManualRecordAttitude" placeholder="${isTalk ? '学生的回应、态度变化' : '家长意见、学生表现'}">${this.escapeHTML(item?.recordAttitude || '')}</textarea>`, true)}
         ${this.manualFormField('后续跟进', `<textarea id="kbManualRecordFollowup" placeholder="谁、什么时候、做什么">${this.escapeHTML(item?.recordFollowup || '')}</textarea>`, true)}
-        ${tags}${favorite}</div>`;
+        ${tags}</div>`;
     } else if (type === '计划/总结') {
       modalTitle = item ? '编辑计划 / 总结' : '新建计划 / 总结';
       const subType = item?.subType || '计划';
@@ -3366,7 +3367,7 @@ const SportsKB = {
         ${this.manualFormField('学期', `<input id="kbManualTerm" value="${this.escapeHTML(item?.term || '')}" placeholder="如：2026—2027 学年 第一学期">`)}
         ${title}${category}
         ${contentField('正文 *', '成篇的文字。支持简单 Markdown：# 标题、- 列表、**加粗**、| 表格 |')}
-        ${tags}${favorite}</div>`;
+        ${tags}</div>`;
     } else if (type === '成果') {
       modalTitle = item ? '编辑成果' : '记一项成果';
       const achievementCategory = item?.achievementCategory || this.ACHIEVEMENT_CATEGORIES[0];
@@ -3386,7 +3387,7 @@ const SportsKB = {
             <div id="kbCertificatePreview" class="kb-certificate-preview">${item?.image ? `<img src="${item.image}" alt="证书预览">` : ''}</div>
             <button type="button" class="kb-btn small" onclick="SportsKB.clearCertificateImage()">移除图片</button>
           </div>
-        </div>${tags}${favorite}</div>`;
+        </div>${tags}</div>`;
     }
 
     const footer = type === '记录' ? `
@@ -3412,13 +3413,15 @@ const SportsKB = {
       return;
     }
     const tags = this.value('kbManualTags').split(/[、,，]/).map(item => item.trim()).filter(Boolean);
+    const existing = id ? this.state.manual.find(entry => entry.id === id) : null;
+    /* 弹窗不再提供收藏选项：新建默认 false，编辑保留原状态 */
     const payload = {
       title, type,
       category: this.value('kbManualCategory') || this.manualDefaultCategory(type),
       content, due: this.value('kbManualDue'), link: this.value('kbManualLink'), tags,
-      favorite: this.checked('kbManualFav'), progress: 0, updatedAt: this.today(),
+      favorite: existing ? Boolean(existing.favorite) : false,
+      progress: 0, updatedAt: this.today(),
     };
-    const existing = id ? this.state.manual.find(entry => entry.id === id) : null;
 
     if (type === '清单') {
       const lines = content.split(/\r?\n/).filter(line => line.trim());
