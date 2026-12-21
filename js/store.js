@@ -53,6 +53,8 @@ const STORE_KEYS = [
   'sportsMeetTitle',
   // 🏐 校队训练计划：整份档案作为单例同步到云端 app_settings（跨设备使用）
   'pe_team_training_v1',
+  // 📚 体育知识库：体系树 / 卡片 / 抽查记录 / 工作手册打包为单例同步
+  'pe_sports_kb_v1',
   // 🔒 设置中心的三组配置：只在本机浏览器保存，永不进入 CLOUD_KEYS
   'pe_ai_settings_v1',
   'pe_db_settings_v1',

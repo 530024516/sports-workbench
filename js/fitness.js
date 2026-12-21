@@ -30,7 +30,10 @@ content.innerHTML = `
       <h1>学生体测数据</h1>
       <p>成绩录入、成绩册、可视化看板与成绩排名</p>
     </div>
-    <div style="display:flex;gap:8px;">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button class="btn btn-secondary" onclick="location.href='knowledge-base.html?tab=cards&q=' + encodeURIComponent('立定跳远')" title="查看体测项目对应知识点">
+        📚 查看知识点
+      </button>
       <button data-admin-only class="btn btn-secondary" onclick="openBatchImport()">
         <span>📥</span> 批量录入
       </button>

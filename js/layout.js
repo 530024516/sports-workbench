@@ -16,6 +16,8 @@ const Layout = {
   documentTitleSuffix: '',
   navigation: [
     { id: 'dashboard', label: '工作台首页', icon: '📊', href: 'index.html' },
+    { id: 'ai-assistant', label: '体育 AI 助手', icon: '🤖', href: 'ai-assistant.html' },
+    { id: 'knowledge-base', label: '体育知识库', icon: '📚', href: 'knowledge-base.html' },
     {
       id: 'teaching',
       label: '教学管理',

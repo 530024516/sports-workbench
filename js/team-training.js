@@ -390,6 +390,7 @@ const TeamTraining = {
                aria-label="教练姓名" title="教练姓名（用于导出计划）">
         <button class="btn btn-secondary" onclick="TeamTraining.renameTeam()">保存队名 / 教练</button>
         <span class="tt-spacer"></span>
+        <button class="btn btn-secondary" onclick="location.href='knowledge-base.html?tab=system&q=' + encodeURIComponent('排球垫球')" title="查看校队专项知识点">📚 查看知识点</button>
         <button class="btn btn-primary" onclick="TeamTraining.exportDialog()">⬇️ 导出训练计划</button>
         <button class="btn btn-secondary" onclick="TeamTraining.exportAll()">导出训练档案 JSON</button>
         <button class="btn btn-secondary" onclick="document.getElementById('ttImportFile').click()">导入训练档案 JSON</button>
