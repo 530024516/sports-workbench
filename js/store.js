@@ -162,6 +162,18 @@ function isNetworkFailure(error) {
   return /fetch failed|failed to fetch|networkerror|network error|load failed|signal is aborted|超时|timed?\s*out|econn|enotfound|eai_again|socket hang up|连接被|放弃本次读取|不可达/.test(message);
 }
 
+/**
+ * 不可重试的业务错误（HTTP 400）：如 UNKNOWN_KEY / EMPTY_PAYLOAD_REFUSED。
+ * 这不是"服务器暂时坏了"，重试一万次也一样，必须【立刻熔断】——
+ * 否则前端会把 400 当成写失败反复补推，把请求队列刷满，还用 502 掩盖真实原因。
+ * 413（体积超限）走独立分支，不在这里。
+ */
+function isNonRetryableBusinessError(error) {
+  if (!error) return false;
+  if (error.code === 'UNKNOWN_KEY' || error.code === 'EMPTY_PAYLOAD_REFUSED') return true;
+  return error.status === 400;
+}
+
 // /api/data 的 GET/POST 统一放宽到 60 秒，与 Vercel maxDuration=60 对齐：
 // 后端还在冷启动读取时，浏览器绝不能先 abort（现象：Network canceled / 0 kB）。
 const REQUEST_TIMEOUT = 60000;
@@ -2415,6 +2427,11 @@ const Store = {
         this._clearUnconfirmed(key);
         return;
       }
+      /* ⛔ 400 业务错误：清空请求立刻停手，不进待写队列反复重试 */
+      if (isNonRetryableBusinessError(error)) {
+        this._clearUnconfirmed(key);
+        return;
+      }
       const entry = this._pendingWrites.get(key) || { value: null, at: Date.now(), attempts: 0 };
       entry.attempts = (entry.attempts || 0) + 1;
       entry.lastError = error?.message || String(error);
@@ -2875,6 +2892,12 @@ const Store = {
         this.cloudState = 'off';
         this.mode = 'local';
         this._clearUnconfirmed(key);
+        return;
+      }
+      /* ⛔ 400 业务错误（如 UNKNOWN_KEY / EMPTY_PAYLOAD_REFUSED）：立刻停手，
+         不重试、不排队、不弹"写失败"——后端已明确说这次请求不该发生。 */
+      if (isNonRetryableBusinessError(error)) {
+        this._markPersistFailed(key, { value, attempts: 1 }, error);
         return;
       }
       /* 🌐 断网：数据静默留在本地待写队列 —— 不计失败次数、不熔断、不弹窗，
@@ -3399,6 +3422,11 @@ const Store = {
           this._clearUnconfirmed(key);
           continue;
         }
+        /* ⛔ 400 业务错误：立刻熔断出队，不重试、不刷队列 */
+        if (isNonRetryableBusinessError(error)) {
+          this._markPersistFailed(key, entry, error);
+          continue;
+        }
         /* 🌐 断网：不计失败次数、不熔断、不弹窗，数据留在本地队列等联网续传 */
         if (isNetworkFailure(error)) {
           entry.lastError = error?.message || String(error);
@@ -3458,15 +3486,27 @@ const Store = {
         ...info, at: info.at || Date.now(), failed: true, attempts: entry.attempts || 0,
       }));
     } catch (error) { /* 忽略：打标记失败不影响熔断本身 */ }
-    console.error(
-      `[Store] ⛔ 数据同步失败，可能是数据结构冲突：${key} 连续 ${entry.attempts} 次写入云端失败，已停止重试。`
-      + ` 数据完整保留在本机，云端不会覆盖它。`
-      + ` 最后一次错误：${message}`
-      + ` —— 修复办法：检查 Supabase 表结构（主键 id 是否为 text、是否有重复行）后，`
-      + ` 在控制台执行 Store.retryFailedKeys() 重推，或直接刷新页面重试。`,
-    );
+    if (error?.code === 'UNKNOWN_KEY') {
+      console.error(
+        `[Store] ⛔ ${key} 未写入云端：后端 STORE_SCHEMA 未注册该键（${message}）。`
+        + ' 本次为业务错误（400），已立即停止重试，数据完整保留在本机。'
+        + ' 修复办法：更新服务端 lib/store-schema.js 并重新部署（Vercel 需 Redeploy），'
+        + ' 然后执行 Store.retryFailedKeys() 重推。',
+      );
+    } else {
+      console.error(
+        `[Store] ⛔ 数据同步失败，可能是数据结构冲突：${key} 连续 ${entry.attempts} 次写入云端失败，已停止重试。`
+        + ` 数据完整保留在本机，云端不会覆盖它。`
+        + ` 最后一次错误：${message}`
+        + ` —— 修复办法：检查 Supabase 表结构（主键 id 是否为 text、是否有重复行）后，`
+        + ` 在控制台执行 Store.retryFailedKeys() 重推，或直接刷新页面重试。`,
+      );
+    }
     if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-      window.showToast(`${key} 同步失败（可能是数据结构冲突），已停止重试；数据仍在本机，修复表结构后重试即可`, 'error');
+      const tip = error?.code === 'UNKNOWN_KEY'
+        ? `${key} 同步暂停：服务端未注册该存储键，请更新服务端并重新部署后重试；数据仍在本机`
+        : `${key} 同步失败（可能是数据结构冲突），已停止重试；数据仍在本机，修复表结构后重试即可`;
+      window.showToast(tip, 'error');
     }
   },
 
