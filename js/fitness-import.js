@@ -189,23 +189,59 @@ function fitnessGradeTextToNumber(text) {
 }
 
 /**
- * 🆕 智能解析「班级编号」：前 4 位入学年份，后 2 位班级序号。
- * 统计年份 - 入学年份 = 年级序号（与需求一致：2026 - 2025 = 1 → 一年级）。
- * @returns {{enrollYear:number, classNo:number, grade:string, className:string}|null}
+ * 由统计日期（默认今天）推算当前学年起始年：
+ * 9 月及以后属于新学年，1-8 月仍属于上一学年。
+ * 例：2026-12 → 2026；2027-03 → 2026；2027-10 → 2027。
  */
-function parseFitnessClassCode(raw, options = {}) {
+function fitnessAcademicStartYear(options = {}) {
+  const dateValue = options.statisticsDate || options.now;
+  if (dateValue) {
+    const date = new Date(dateValue);
+    if (!Number.isNaN(date.getTime())) {
+      return date.getMonth() + 1 >= 9 ? date.getFullYear() : date.getFullYear() - 1;
+    }
+  }
+  if (Number(options.statisticsYear)) return Number(options.statisticsYear);
+  const now = new Date();
+  return now.getMonth() + 1 >= 9 ? now.getFullYear() : now.getFullYear() - 1;
+}
+
+/**
+ * 🆕 智能解析「班级编号」并返回诊断信息：前 4 位入学年份，后 2 位班级序号。
+ * gradeNum = 当前学年起始年 - 入学年份 + 1（1-6 对应小学一年级至六年级）。
+ * 例（2026-12 / 2027-03）：202601 → 一年级1班，202501 → 二年级1班；
+ *    2027-10：202601 → 二年级1班，202701 → 一年级1班。
+ * @returns {{parsed:({enrollYear:number, classNo:number, grade:string, className:string}|null), warning:string}}
+ */
+function parseFitnessClassCodeDetailed(raw, options = {}) {
   const text = String(raw ?? '').trim();
-  if (!text) return null;
+  if (!text) return { parsed: null, warning: '' };
   const digits = text.replace(/\D/g, '');
-  if (digits.length < 6) return null;
+  if (!/^\d{6}$/.test(digits)) {
+    return { parsed: null, warning: `班级编号「${text}」不是 6 位数字，无法识别` };
+  }
   const enrollYear = Number(digits.slice(0, 4));
   const classNo = Number(digits.slice(4, 6));
-  if (!Number.isFinite(enrollYear) || !Number.isFinite(classNo) || classNo < 1) return null;
-  const statisticsYear = Number(options.statisticsYear) || new Date().getFullYear();
-  const gradeNumber = statisticsYear - enrollYear;
-  const grade = fitnessGradeNumberToText(gradeNumber);
-  if (!grade || gradeNumber > 6) return null;
-  return { enrollYear, classNo, grade, className: `${classNo}班` };
+  const academicStartYear = fitnessAcademicStartYear(options);
+  if (classNo < 1) {
+    return { parsed: null, warning: `班级编号「${text}」的班级序号无效（后两位不能为 00）` };
+  }
+  const gradeNumber = academicStartYear - enrollYear + 1;
+  if (gradeNumber < 1 || gradeNumber > 6) {
+    return {
+      parsed: null,
+      warning: `班级编号「${text}」超出当前学年可识别的小学年级范围（当前学年 ${academicStartYear} 起，仅支持一至六年级）`,
+    };
+  }
+  return {
+    parsed: { enrollYear, classNo, grade: fitnessGradeNumberToText(gradeNumber), className: `${classNo}班` },
+    warning: '',
+  };
+}
+
+/** 兼容旧签名：仅返回解析结果，无法识别时为 null */
+function parseFitnessClassCode(raw, options = {}) {
+  return parseFitnessClassCodeDetailed(raw, options).parsed;
 }
 
 /** 由旧数据里的年级/班级反推班级编号（模板预填用） */
@@ -213,8 +249,8 @@ function fitnessClassCodeFromGradeClass(grade, className, options = {}) {
   const gradeNumber = fitnessGradeTextToNumber(grade);
   const classMatch = String(className ?? '').match(/(\d+)/);
   if (!gradeNumber || !classMatch) return '';
-  const statisticsYear = Number(options.statisticsYear) || new Date().getFullYear();
-  const enrollYear = statisticsYear - gradeNumber;
+  const academicStartYear = fitnessAcademicStartYear(options);
+  const enrollYear = academicStartYear - gradeNumber + 1;
   return `${enrollYear}${String(Number(classMatch[1])).padStart(2, '0')}`;
 }
 
@@ -269,6 +305,11 @@ function detectFitnessHeaderRow(rows, maxScan = 5) {
 function parseFitnessTemplateRows(rows, options = {}) {
   const testDate = options.testDate || '';
   const semester = options.semester || '';
+  const classCodeOptions = {
+    statisticsDate: options.statisticsDate || testDate,
+    now: options.now,
+    statisticsYear: options.statisticsYear,
+  };
   const index = buildFitnessHeaderIndex();
 
   const headerRowIndex = detectFitnessHeaderRow(rows);
@@ -304,15 +345,19 @@ function parseFitnessTemplateRows(rows, options = {}) {
       else if (key === 'class') info.className = text;
     });
 
-    /* 🆕 班级编号优先：前 4 位入学年份 + 后 2 位班级序号。
-       只要填了班级编号，就忽略原表里的「年级 / 班级」列。 */
+    /* 🆕 班级编号优先：前 4 位入学年份 + 后 2 位班级序号，按当前学年动态推算年级。
+       只要填了班级编号，就以解析结果为准，并校验与原表年级是否冲突。 */
     if (info.classCode) {
-      const parsedClass = parseFitnessClassCode(info.classCode, { statisticsYear: options.statisticsYear });
+      const { parsed: parsedClass, warning: classWarning } = parseFitnessClassCodeDetailed(info.classCode, classCodeOptions);
       if (parsedClass) {
+        const originalGradeNumber = fitnessGradeTextToNumber(info.grade);
+        if (originalGradeNumber && originalGradeNumber !== fitnessGradeTextToNumber(parsedClass.grade)) {
+          warnings.push(`第${r + 1}行「${info.studentName || '未知'}」原表年级「${info.grade}」与班级编号「${info.classCode}」解析的「${parsedClass.grade}」不一致，已以班级编号为准`);
+        }
         info.grade = parsedClass.grade;
         info.className = parsedClass.className;
       } else {
-        warnings.push(`第${r + 1}行「${info.studentName || '未知'}」的班级编号「${info.classCode}」无法识别，已沿用表里的年级/班级`);
+        warnings.push(`第${r + 1}行「${info.studentName || '未知'}」：${classWarning}，已沿用表里的年级/班级`);
       }
     }
 
@@ -324,7 +369,7 @@ function parseFitnessTemplateRows(rows, options = {}) {
       warnings.push(`第${r + 1}行「${student.name}」：没识别到性别，这条记录照常导入，但不参与国标算分`);
     }
     if (!student.grade) {
-      warnings.push(`第${r + 1}行「${student.name}」：没填年级，这条记录照常导入，但不参与国标算分`);
+      warnings.push(`第${r + 1}行「${student.name}」：缺少年级，不参与国标算分（请填班级编号或年级）`);
     }
 
     // ③ 逐项目列取值：空 → 直接跳过（绝对容错），其它列照常录入
@@ -443,7 +488,7 @@ function downloadTemplate() {
     ['重要提醒', '', ''],
     ['1', '不要修改第一行的表头文字', '系统按表头识别每一列'],
     ['2', '没测的项目留空就行', '留空的格子会被直接跳过，不影响其它项目导入'],
-    ['3', '班级编号必填', '前 4 位是入学年份、后 2 位是班级序号，如 202501 → 一年级1班；202302 → 三年级2班。系统会自动忽略原表里的「年级/班级」列'],
+    ['3', '班级编号必填', '前 4 位是入学年份、后 2 位是班级序号，如 202601 → 一年级1班；202501 → 二年级1班（按当前学年动态推算）。系统会自动忽略原表里的「年级/班级」列'],
     ['4', '性别填 1 或 2', '1 = 男，2 = 女；直接填「男/女」也可以'],
     ['5', '只填数值', '例如肺活量填 2100，不要填 2100ml'],
     ['6', '学籍号可加列', '需要学籍号时可在任意位置加一列「学籍号」，系统会识别并随记录保存'],
@@ -516,12 +561,12 @@ function openBatchImport() {
         <ol>
           <li>选好测试日期（整批成绩用同一个日期）</li>
           <li>点「下载成绩模板」——按《国家学生体质健康标准》上报格式固定 11 列</li>
-          <li>填 <b>班级编号</b>（如 202501 = 一年级1班，202302 = 三年级2班）；原表里的年级/班级列会被自动忽略</li>
+          <li>填 <b>班级编号</b>（如 202601 = 一年级1班，202501 = 二年级1班）；原表里的年级/班级列会被自动忽略</li>
           <li>性别可填 <b>1=男 / 2=女</b>，也可直接填「男/女」；没测的项目直接留空</li>
           <li>点「上传填好的模板」→ 预览确认 → 导入</li>
         </ol>
         <p class="fitness-import-guide-note">
-          班级编号前 4 位是入学年份、后 2 位是班级序号；年级按「统计年份 − 入学年份」自动推算。
+          班级编号前 4 位是入学年份、后 2 位是班级序号；年级按「当前学年起始年 − 入学年份 + 1」自动推算（9 月及以后算新学年）。
           一二年级不需要 <b>50米×8往返跑</b> / <b>1分钟仰卧起坐</b>，留空即可；
           任何一格为空或不是数字，系统都只跳过那一项，其余照常导入。
         </p>
@@ -603,7 +648,7 @@ function handleFileUpload(event) {
 
       const testDate = document.getElementById('batchTestDate')?.value || '';
       const semester = document.getElementById('batchSemester')?.value || '';
-      const parsed = parseFitnessTemplateRows(rows, { testDate, semester });
+      const parsed = parseFitnessTemplateRows(rows, { testDate, semester, statisticsDate: testDate || undefined });
 
       // 一个字段都没解析出来 → 给出可读的原因（但不"阻断"其它能力）
       if (!parsed.records.length) {

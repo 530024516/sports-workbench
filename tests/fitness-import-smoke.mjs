@@ -4,7 +4,7 @@
  *
  * 覆盖：
  *   ① 11 列固定上报表头（班级编号 + 8 个项目）；
- *   ② 班级编号 202501 → 一年级1班 / 202302 → 三年级2班，且覆盖原表年级/班级列；
+ *   ② 班级编号按当前学年动态推算（2026-12：202601 → 一年级1班 / 202501 → 二年级1班），且覆盖原表年级/班级列；
  *   ③ 性别代码 1→男、2→女，同时兼容中文；
  *   ④ 绝对容错 + 零名单依赖；
  *   ⑤ 给定 CSV 的 8 个项目字段精准映射到内部 testType。
@@ -86,7 +86,8 @@ function createEnv(options = {}) {
   new vm.Script(`${IMPORT_SOURCE}\n;globalThis.__api = {
     FITNESS_TEMPLATE_COLUMNS, FITNESS_TEMPLATE_ITEM_KEYS, FITNESS_DOWNLOAD_ITEM_KEYS,
     normalizeFitnessHeader, matchFitnessHeader, parseFitnessNumber, normalizeFitnessGender,
-    parseFitnessClassCode, fitnessGradeNumberToText, fitnessClassCodeFromGradeClass,
+    parseFitnessClassCode, parseFitnessClassCodeDetailed, fitnessAcademicStartYear,
+    fitnessGradeNumberToText, fitnessClassCodeFromGradeClass,
     resolveFitnessRowStudent, detectFitnessHeaderRow, parseFitnessTemplateRows,
     DB,
   };`, { filename: 'js/fitness-import.js' }).runInContext(ctx);
@@ -156,13 +157,46 @@ await test('⑤ 数值容错：带单位 / 千分位 / 非数字 / 空', () => {
   equal(API.parseFitnessNumber('-3.5'), -3.5, '坐位体前屈可为负');
 });
 
-await test('⑥ 班级编号解析：202501→一年级1班，202302→三年级2班', () => {
-  const a = API.parseFitnessClassCode('202501', { statisticsYear: 2026 });
-  deepEqual(a, { enrollYear: 2025, classNo: 1, grade: '一年级', className: '1班' }, '202501');
-  const b = API.parseFitnessClassCode(202302, { statisticsYear: 2026 });
-  deepEqual(b, { enrollYear: 2023, classNo: 2, grade: '三年级', className: '2班' }, '202302（数字单元格）');
-  equal(API.parseFitnessClassCode('abc', { statisticsYear: 2026 }), null, '无法识别返回 null');
+await test('⑥ 班级编号解析（按当前学年动态推算）：202601→一年级1班，202501→二年级1班', () => {
+  const dec2026 = { now: new Date('2026-12-22T12:00:00') };
+  equal(API.fitnessAcademicStartYear(dec2026), 2026, '2026-12 属 2026 学年');
+  const a = API.parseFitnessClassCode('202601', dec2026);
+  deepEqual(a, { enrollYear: 2026, classNo: 1, grade: '一年级', className: '1班' }, '202601');
+  const b = API.parseFitnessClassCode(202501, dec2026);
+  deepEqual(b, { enrollYear: 2025, classNo: 1, grade: '二年级', className: '1班' }, '202501（数字单元格）');
+  const c = API.parseFitnessClassCode('202402', dec2026);
+  deepEqual(c, { enrollYear: 2024, classNo: 2, grade: '三年级', className: '2班' }, '202402');
+  equal(API.parseFitnessClassCode('abc', dec2026), null, '非 6 位数字返回 null');
   equal(API.fitnessGradeNumberToText(1), '一年级', '年级中文规范化');
+});
+
+await test('⑥-b 跨学年动态推算：2026-12 / 2027-03 / 2027-10', () => {
+  const cases = [
+    ['2026-12-22', 2026, '202601', '一年级', '202501', '二年级'],
+    ['2027-03-15', 2026, '202601', '一年级', '202501', '二年级'],
+    ['2027-10-01', 2027, '202601', '二年级', '202701', '一年级'],
+  ];
+  cases.forEach(([date, startYear, codeA, gradeA, codeB, gradeB]) => {
+    const opts = { now: new Date(`${date}T12:00:00`) };
+    equal(API.fitnessAcademicStartYear(opts), startYear, `${date} 学年起始年应为 ${startYear}`);
+    equal(API.parseFitnessClassCode(codeA, opts)?.grade, gradeA, `${date} ${codeA} → ${gradeA}`);
+    equal(API.parseFitnessClassCode(codeB, opts)?.grade, gradeB, `${date} ${codeB} → ${gradeB}`);
+  });
+});
+
+await test('⑥-c 无效编号给出明确警告，不再静默吞掉', () => {
+  const opts = { now: new Date('2026-12-22T12:00:00') };
+  const outOfRange = API.parseFitnessClassCodeDetailed('202001', opts);
+  equal(outOfRange.parsed, null, '超出小学范围返回 null');
+  assert(outOfRange.warning.includes('超出当前学年可识别的小学年级范围'), '给出超范围警告');
+  const future = API.parseFitnessClassCodeDetailed('202701', opts);
+  equal(future.parsed, null, '未到入学年份返回 null');
+  assert(future.warning.includes('超出当前学年可识别的小学年级范围'), '给出未入学警告');
+  const zeroClass = API.parseFitnessClassCodeDetailed('202600', opts);
+  equal(zeroClass.parsed, null, '00 班级号返回 null');
+  assert(zeroClass.warning.includes('班级序号无效'), '给出班级序号警告');
+  const badFormat = API.parseFitnessClassCodeDetailed('abc', opts);
+  assert(badFormat.warning.includes('6 位数字'), '给出格式警告');
 });
 
 await test('⑦ 性别代码：1→男，2→女，同时兼容中文', () => {
@@ -173,21 +207,22 @@ await test('⑦ 性别代码：1→男，2→女，同时兼容中文', () => {
   equal(API.normalizeFitnessGender('未知'), '', '认不出留空');
 });
 
-await test('⑧ 班级编号覆盖原表的「年级/班级」列', () => {
+await test('⑧ 班级编号覆盖原表的「年级/班级」列并提示冲突', () => {
   const header = [...HEADER, '年级', '班级'];
-  const rows = [header, ['202302', '王五', '1', 140, 35, 2500, 7.8, 12, 150, 45, 92.5, '七年级', '九9班']];
+  const rows = [header, ['202402', '王五', '1', 140, 35, 2500, 7.8, 12, 150, 45, 92.5, '七年级', '九9班']];
   const parsed = API.parseFitnessTemplateRows(rows, PARSE_OPTIONS);
   equal(parsed.records.length, 8, '8 个项目全部导入');
   equal(parsed.records[0].grade, '三年级', '年级被班级编号覆盖');
   equal(parsed.records[0].class, '2班', '班级被班级编号覆盖');
   equal(parsed.records[0].gender, '男', '性别代码已转换');
+  assert(parsed.warnings.some(message => message.includes('不一致')), '原表年级与班级编号冲突时给出提示');
 });
 
 await test('⑨ 【给定 CSV】张三=一年级1班/男，李四=三年级2班/女，8 项成绩精准映射', () => {
   const rows = [
     '班级编号,姓名,性别,身高,体重,肺活量,50米跑,坐位体前屈,一分钟跳绳',
-    '202501,张三,1,175,70,5040,6.7,10.5,180',
-    '202302,李四,2,150,42,2250,9.3,12.0,120',
+    '202601,张三,1,175,70,5040,6.7,10.5,180',
+    '202402,李四,2,150,42,2250,9.3,12.0,120',
   ].map(line => line.split(','));
   // 用真实 CSV 表头（只有 9 列）走同一套表头识别
   const parsed = API.parseFitnessTemplateRows(rows, PARSE_OPTIONS);
@@ -282,8 +317,9 @@ await test('⑯ 旧模板（年级/班级列，无班级编号）仍能导入', 
 });
 
 await test('⑰ 模板预填：由旧年级/班级反推班级编号', () => {
-  equal(API.fitnessClassCodeFromGradeClass('一年级', '1班', { statisticsYear: 2026 }), '202501', '一年级1班 → 202501');
-  equal(API.fitnessClassCodeFromGradeClass('三年级', '2班', { statisticsYear: 2026 }), '202302', '三年级2班 → 202302');
+  const opts = { now: new Date('2026-12-22T12:00:00') };
+  equal(API.fitnessClassCodeFromGradeClass('一年级', '1班', opts), '202601', '一年级1班 → 202601');
+  equal(API.fitnessClassCodeFromGradeClass('三年级', '2班', opts), '202402', '三年级2班 → 202402');
 });
 
 await test('⑱ 算分字段齐全、学期/日期正确', () => {
@@ -295,6 +331,29 @@ await test('⑱ 算分字段齐全、学期/日期正确', () => {
   });
   equal(record.testDate, '2026-11-30', '测试日期正确');
   equal(record.semester, '2026秋', '学期正确');
+});
+
+await test('⑲ 导入 202601：自动回填一年级、参与国标算分、无无法识别/缺年级警告', () => {
+  const opts = { testDate: '2026-12-22', semester: '2026秋', now: new Date('2026-12-22T12:00:00') };
+  const rows = [HEADER, row('赵六', '1', [125, 24, 1800, 9.5, 6, 120, '', ''], '202601')];
+  const parsed = API.parseFitnessTemplateRows(rows, opts);
+  equal(parsed.records.length, 6, '6 项成绩全部导入');
+  assert(parsed.records.every(record => record.grade === '一年级'), '所有记录 grade 自动回填为一年级');
+  assert(parsed.records.every(record => record.class === '1班'), '班级回填为 1班');
+  assert(!parsed.warnings.some(message => /无法识别|缺少年级|没填年级/.test(message)),
+    '不再出现无法识别/缺少年级警告');
+  const run50 = parsed.records.find(record => record.testType === 'run50');
+  equal(run50.score, 100, '导入记录写入国标得分');
+  equal(run50._student, idOf('赵六', '1班', '一年级'), '评分上下文使用解析后的年级');
+  const nationalScore = API.DB.getFitnessScore(run50.value, 'run50', '男', run50.grade);
+  assert(nationalScore && typeof nationalScore.score === 'number', '真实国标评分表按回填年级算分');
+
+  const invalidRows = [HEADER, row('钱七', '1', [125, '', '', '', '', '', '', ''], '202001')];
+  const invalidParsed = API.parseFitnessTemplateRows(invalidRows, opts);
+  assert(invalidParsed.warnings.some(message => message.includes('超出当前学年可识别的小学年级范围')),
+    '真正无效编号仍给出明确警告');
+  assert(invalidParsed.warnings.some(message => message.includes('缺少年级')),
+    '既无年级又无法解析时才提示缺少年级');
 });
 
 const failed = results.filter(item => !item.ok);
