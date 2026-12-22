@@ -219,17 +219,138 @@ async function main() {
   await page.waitForFunction(() => !document.querySelector('.modal-overlay'));
   console.log('  ✅ ⑦ 看板汇总 + 单日详情 3 条记录');
 
-  /* ⑧ AI 数据分析引用历史数据 */
+  /* ⑧ AI 数据分析生成结果 → 保存归档后折叠为紧凑小卡片 */
   await page.select('#sportAnalysisRange', 'all');
   await page.click('button[onclick="analyzeSportData()"]');
-  await page.waitForFunction(() => document.querySelector('#sportAnalysisTag')?.textContent === '已完成', { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector('#sportAnalysisTag')?.textContent === '待保存', { timeout: 10000 });
   const analysisPrompt = aiPrompts.find(item => item.prompt?.includes('打卡记录'));
   assert(analysisPrompt?.mode === 'analysis', '数据分析请求必须显式声明 mode:analysis，不校验训练部位');
   assert(analysisPrompt?.prompt?.includes('4km') && analysisPrompt?.prompt?.includes('150 次')
     && analysisPrompt?.prompt?.includes('40 次'), '分析提示词应包含跑步/引体向上/跳绳历史数据');
-  const savedAnalysis = await page.evaluate(() => Store.read('pe_sport_analysis_v1', null));
-  assert(savedAnalysis?.markdown?.includes('历史数据分析'), '分析结果应保存并同步');
-  console.log('  ✅ ⑧ AI 分析引用跑步/引体向上/跳绳历史并保存');
+  const preview = await page.$eval('#sportAnalysisResult', el => el.textContent);
+  assert(preview.includes('历史数据分析') && preview.includes('保存分析结果'), '生成后预览区应显示正文与保存按钮');
+  const beforeSaveHeight = await page.$eval('#sportAnalysisResult', el => el.getBoundingClientRect().height);
+  await page.click('button[onclick="saveSportAnalysisResult()"]');
+  await page.waitForFunction(() => document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-item').length === 1);
+  const afterSaveAnalysis = await page.evaluate(() => ({
+    preview: document.getElementById('sportAnalysisResult')?.textContent.trim() || '',
+    previewHeight: document.getElementById('sportAnalysisResult')?.getBoundingClientRect().height || 0,
+    detailCount: document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-detail').length,
+    title: document.querySelector('#sportAnalysisArchiveList .sport-analysis-item-main strong')?.textContent || '',
+    summary: document.querySelector('#sportAnalysisArchiveList .sport-analysis-item-summary')?.textContent || '',
+    count: document.getElementById('sportAnalysisCount')?.textContent || '',
+    store: Store.read('pe_sport_analysis_v1', null),
+  }));
+  assert(afterSaveAnalysis.preview === '' && afterSaveAnalysis.previewHeight === 0, '保存后大段预览应清空且不占高度');
+  assert(beforeSaveHeight > afterSaveAnalysis.previewHeight, '保存后预览区明显变短');
+  assert(afterSaveAnalysis.detailCount === 0, '保存后归档卡片应默认折叠');
+  assert(/^全部运动分析 · \d{4}-\d{2}-\d{2}$/.test(afterSaveAnalysis.title),
+    `标题格式应为「时间范围运动分析 · 日期」，实际 ${afterSaveAnalysis.title}`);
+  assert(afterSaveAnalysis.summary.includes('历史数据分析') && afterSaveAnalysis.summary.length <= 85, '卡片应显示简短摘要');
+  assert(afterSaveAnalysis.count === '1 条', '归档计数应更新');
+  const fields = afterSaveAnalysis.store?.archives?.[0];
+  assert(fields && fields.id && fields.title && fields.range && fields.createdAt
+    && fields.content?.includes('历史数据分析') && fields.summary, '归档记录字段应完整并通过 Store 同步');
+  console.log('  ✅ ⑧ 分析生成→保存后折叠为紧凑卡片，预览清空且落库');
+
+  /* ⑧-b 点击标题/查看展开完整正文，再点折叠 */
+  await page.evaluate(() => document.querySelector('#sportAnalysisArchiveList .sport-analysis-item-main').click());
+  await page.waitForFunction(() => document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-detail').length === 1);
+  const expandedAnalysis = await page.evaluate(() => ({
+    text: document.querySelector('#sportAnalysisArchiveList .sport-analysis-detail')?.textContent || '',
+    label: document.querySelector('#sportAnalysisArchiveList .sport-analysis-item-actions .btn')?.textContent.trim(),
+  }));
+  assert(expandedAnalysis.text.includes('历史数据分析') && expandedAnalysis.text.includes('一、热身'), '查看应展开完整正文');
+  assert(expandedAnalysis.label === '收起', '展开后按钮应变为收起');
+  await page.evaluate(() => document.querySelector('#sportAnalysisArchiveList .sport-analysis-item-main').click());
+  await page.waitForFunction(() => document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-detail').length === 0);
+  console.log('  ✅ ⑧-b 点击标题/查看可展开与收起完整分析');
+
+  /* ⑧-c 多条归档切换时只展开一条 */
+  await page.select('#sportAnalysisRange', '30d');
+  await page.click('button[onclick="analyzeSportData()"]');
+  await page.waitForFunction(() => document.querySelector('#sportAnalysisTag')?.textContent === '待保存', { timeout: 10000 });
+  await page.click('button[onclick="saveSportAnalysisResult()"]');
+  await page.waitForFunction(() => document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-item').length === 2);
+  const [secondId, firstId] = await page.evaluate(() => loadSportAnalysisData().archives.map(item => item.id));
+  await page.evaluate(id => toggleSportAnalysis(id), firstId);
+  await page.waitForFunction(() => document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-detail').length === 1);
+  await page.evaluate(id => toggleSportAnalysis(id), secondId);
+  const singleAnalysis = await page.evaluate(() => ({
+    count: document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-detail').length,
+    title: document.querySelector('.sport-analysis-detail-head strong')?.textContent || '',
+  }));
+  assert(singleAnalysis.count === 1 && singleAnalysis.title.includes('最近 30 天运动分析'), '一次只展开一条，切换后前一条自动收起');
+  await page.evaluate(id => toggleSportAnalysis(id), secondId);
+  console.log('  ✅ ⑧-c 多条归档切换自动收起上一条');
+
+  /* ⑧-d 编辑、复制、删除归档 */
+  await page.evaluate(() => {
+    window.__copiedAnalysis = '';
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: text => { window.__copiedAnalysis = text; return Promise.resolve(); } },
+    });
+  });
+  await page.evaluate(id => copySportAnalysis(id), secondId);
+  const copied = await page.evaluate(() => window.__copiedAnalysis);
+  assert(copied.includes('历史数据分析'), '复制应得到完整分析正文');
+
+  await page.evaluate(id => openSportAnalysisEditModal(id), secondId);
+  await waitModalReady(page);
+  await page.evaluate(() => {
+    document.getElementById('sportAnalysisEditTitle').value = '编辑后的运动分析';
+    document.getElementById('sportAnalysisEditContent').value = '## 编辑正文\n自定义分析内容 6:15/km';
+  });
+  await page.click('.modal-footer .btn-primary');
+  await page.waitForFunction(() => !document.querySelector('.modal-overlay'));
+  const afterEdit = await page.evaluate(id => ({
+    item: findSportAnalysis(id),
+    details: document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-detail').length,
+    title: document.querySelector('#sportAnalysisArchiveList .sport-analysis-item-main strong')?.textContent || '',
+  }), secondId);
+  assert(afterEdit.item?.title === '编辑后的运动分析' && afterEdit.item?.content.includes('自定义分析内容'),
+    '编辑保存后应更新归档');
+  assert(afterEdit.details === 0 && afterEdit.title === '编辑后的运动分析', '编辑后卡片保持折叠并更新标题');
+
+  page.on('dialog', dialog => dialog.accept());
+  await page.evaluate(id => deleteSportAnalysis(id), secondId);
+  await page.waitForFunction(() => document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-item').length === 1);
+  const afterDelete = await page.evaluate(id => ({
+    exists: Boolean(findSportAnalysis(id)),
+    count: document.getElementById('sportAnalysisCount')?.textContent,
+  }), secondId);
+  assert(!afterDelete.exists && afterDelete.count === '1 条', '删除后应立即更新归档并同步');
+  console.log('  ✅ ⑧-d 编辑保存、复制全文、二次确认删除均通过 Store 同步');
+
+  /* ⑧-e 刷新后归档仍在且默认折叠；旧版最近一次结果可迁移显示 */
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#sportAnalysisArchiveList .sport-analysis-item');
+  const afterReloadAnalysis = await page.evaluate(() => ({
+    items: document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-item').length,
+    details: document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-detail').length,
+    preview: document.getElementById('sportAnalysisResult')?.textContent.trim() || '',
+  }));
+  assert(afterReloadAnalysis.items === 1 && afterReloadAnalysis.details === 0 && afterReloadAnalysis.preview === '',
+    '刷新后归档仍在、全部折叠且预览区无大段正文');
+
+  await page.evaluate(() => {
+    Store.write('pe_sport_analysis_v1', {
+      version: 1, range: '30d', markdown: '## 旧版历史分析\n历史跑步配速 6:15/km',
+      recordCount: 1, createdAt: '2026-12-01T00:00:00.000Z',
+    });
+    renderSavedSportAnalysis();
+  });
+  const migrated = await page.evaluate(() => ({
+    items: document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-item').length,
+    details: document.querySelectorAll('#sportAnalysisArchiveList .sport-analysis-detail').length,
+    title: document.querySelector('#sportAnalysisArchiveList .sport-analysis-item-main strong')?.textContent || '',
+    summary: document.querySelector('#sportAnalysisArchiveList .sport-analysis-item-summary')?.textContent || '',
+  }));
+  assert(migrated.items === 1 && migrated.details === 0
+    && migrated.title === '最近 30 天运动分析 · 2026-12-01'
+    && migrated.summary.includes('历史跑步配速'), '旧版最近一次分析结果应迁移为折叠归档，历史内容不丢');
+  console.log('  ✅ ⑧-e 刷新后默认折叠，旧版分析结果正常迁移显示');
 
   /* ⑨ 三个同步键均写入 Store 与云端映射 */
   const syncCheck = await page.evaluate(() => ({
@@ -254,7 +375,7 @@ async function main() {
   console.log('  ✅ ⑩ 无数据明确提示、不编造');
 
   await browser.close();
-  console.log('\n✅ 运动训练助手 E2E 10/10 通过\n');
+  console.log('\n✅ 运动训练助手 E2E 17/17 通过\n');
 }
 
 main().catch(error => { console.error(error); process.exit(1); });

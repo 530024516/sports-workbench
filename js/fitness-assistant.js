@@ -29,6 +29,9 @@ let sportWeekAnchor = new Date();
 let sportAnalysisRange = 'week';
 /* 今日训练计划：一次只展开一条；默认全部折叠，刷新后不自动展开 */
 let sportExpandedPlanId = null;
+/* AI 运动数据分析：预览区仅放本次未保存结果；归档默认全部折叠，一次只展开一条 */
+let sportCurrentAnalysis = null;
+let sportExpandedAnalysisId = null;
 
 sportContent.innerHTML = `
   <div class="page-header">
@@ -139,6 +142,13 @@ sportContent.innerHTML = `
               <option value="all">全部</option>
             </select>
             <button data-admin-only data-ai-action="true" class="btn btn-primary" type="button" onclick="analyzeSportData()">分析我的运动数据</button>
+          </div>
+          <div class="sport-analysis-archive">
+            <div class="sport-analysis-archive-head">
+              <strong>已保存分析</strong>
+              <span class="tag" id="sportAnalysisCount">0 条</span>
+            </div>
+            <div id="sportAnalysisArchiveList" class="sport-analysis-archive-list"></div>
           </div>
           <div id="sportAnalysisResult" class="sport-analysis-result" aria-live="polite"></div>
         </div>
@@ -1045,6 +1055,61 @@ function buildSportAnalysisPrompt(range, records) {
   ].join('\n');
 }
 
+const SPORT_ANALYSIS_RANGE_LABEL = { week: '本周', '30d': '最近 30 天', all: '全部' };
+
+function buildSportAnalysisTitle(range, createdAt) {
+  const label = SPORT_ANALYSIS_RANGE_LABEL[range] || '所选范围';
+  const parsed = createdAt ? new Date(createdAt) : new Date();
+  const dateKey = Number.isNaN(parsed.getTime()) ? toSportDateKey(new Date()) : toSportDateKey(parsed);
+  return `${label}运动分析 · ${dateKey}`;
+}
+
+function makeSportAnalysisSummary(content) {
+  const plain = normalizeSportMarkdown(content)
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/[*_`>|\[\]()]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return plain.length > 80 ? `${plain.slice(0, 80)}…` : plain;
+}
+
+/** 读取分析归档；兼容旧版 { version:1, range, markdown } 结构，旧结果转为一条归档不丢历史 */
+function loadSportAnalysisData() {
+  const raw = Store.read(SPORT_ANALYSIS_KEY, null);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { version: 2, archives: [] };
+  if (Array.isArray(raw.archives)) {
+    return { version: 2, archives: raw.archives.filter(item => item && typeof item === 'object') };
+  }
+  if (raw.markdown) {
+    const range = raw.range || 'week';
+    const createdAt = raw.createdAt || new Date().toISOString();
+    const content = normalizeSportMarkdown(raw.markdown);
+    return {
+      version: 2,
+      archives: [{
+        id: sportUID('an'),
+        title: buildSportAnalysisTitle(range, createdAt),
+        range,
+        rangeLabel: SPORT_ANALYSIS_RANGE_LABEL[range] || '所选范围',
+        createdAt,
+        updatedAt: createdAt,
+        content,
+        summary: makeSportAnalysisSummary(content),
+        recordCount: Number(raw.recordCount) || 0,
+        migrated: true,
+      }],
+    };
+  }
+  return { version: 2, archives: [] };
+}
+
+function persistSportAnalysisData(data) {
+  const value = { version: 2, archives: data.archives, updatedAt: Date.now() };
+  Store.write(SPORT_ANALYSIS_KEY, value, { label: '运动数据分析归档' });
+  return value;
+}
+
 async function analyzeSportData() {
   const range = sportAnalysisRange || 'week';
   const records = getAnalysisRecords(range);
@@ -1065,15 +1130,16 @@ async function analyzeSportData() {
       bodyPart: '运动数据分析',
       prompt: buildSportAnalysisPrompt(range, records),
     });
-    const saved = { version: 1, range, markdown, recordCount: records.length, createdAt: new Date().toISOString() };
-    Store.write(SPORT_ANALYSIS_KEY, saved, { label: '运动数据分析结果' });
-    if (host) host.innerHTML = `
-      <article class="markdown-body">${renderSportMarkdown(markdown)}</article>
-      <div class="sport-analysis-actions">
-        <button class="btn btn-ghost btn-sm" type="button" onclick="copyLastSportAnalysis()">复制分析</button>
-      </div>`;
-    if (tag) tag.textContent = '已完成';
-    showToast('分析完成，结果已保存并同步。');
+    sportCurrentAnalysis = {
+      range,
+      rangeLabel: SPORT_ANALYSIS_RANGE_LABEL[range] || '所选范围',
+      content: normalizeSportMarkdown(markdown),
+      recordCount: records.length,
+      createdAt: new Date().toISOString(),
+    };
+    renderSportAnalysisPreview();
+    if (tag) tag.textContent = '待保存';
+    showToast('分析完成，点击「保存分析结果」归档。');
   } catch (error) {
     const message = error instanceof Error ? error.message : '分析失败，请稍后重试。';
     if (host) host.innerHTML = `<div class="result-placeholder error"><span class="result-icon">⚠️</span><p>${escapeSportHTML(message)}</p></div>`;
@@ -1082,26 +1148,184 @@ async function analyzeSportData() {
   }
 }
 
-function copyLastSportAnalysis() {
-  const raw = Store.read(SPORT_ANALYSIS_KEY, null);
-  copySportText(raw?.markdown || '');
+/** 当前生成结果预览区：仅放本次未保存的大段分析正文与保存按钮 */
+function renderSportAnalysisPreview() {
+  const host = document.getElementById('sportAnalysisResult');
+  if (!host) return;
+  if (!sportCurrentAnalysis) { host.innerHTML = ''; return; }
+  const draft = sportCurrentAnalysis;
+  host.innerHTML = `
+    <div class="sport-analysis-preview">
+      <div class="sport-analysis-preview-head">
+        <strong>${escapeSportHTML(draft.rangeLabel)}分析结果</strong>
+        <span class="badge">${draft.recordCount} 条打卡</span>
+      </div>
+      <article class="markdown-body">${renderSportMarkdown(draft.content)}</article>
+      <div class="sport-analysis-actions">
+        <button class="btn btn-primary btn-sm" type="button" onclick="saveSportAnalysisResult()">💾 保存分析结果</button>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="copySportAnalysisDraft()">复制分析</button>
+      </div>
+    </div>`;
 }
 
-function renderSavedSportAnalysis() {
+/** 保存后立即清空预览大段正文，只保留归档列表中的紧凑卡片 */
+function clearSportAnalysisPreview() {
   const host = document.getElementById('sportAnalysisResult');
   const tag = document.getElementById('sportAnalysisTag');
+  if (host) host.innerHTML = '';
+  if (tag) tag.textContent = '未分析';
+  sportCurrentAnalysis = null;
+}
+
+function saveSportAnalysisResult() {
+  if (!sportCurrentAnalysis) { showToast('请先生成分析结果。', 'error'); return; }
+  const data = loadSportAnalysisData();
+  const now = new Date().toISOString();
+  let title = buildSportAnalysisTitle(sportCurrentAnalysis.range, now);
+  if (data.archives.some(item => item.title === title)) {
+    const savedAt = new Date(now);
+    title += ` · ${String(savedAt.getHours()).padStart(2, '0')}:${String(savedAt.getMinutes()).padStart(2, '0')}`;
+  }
+  const archive = {
+    id: sportUID('an'),
+    title,
+    range: sportCurrentAnalysis.range,
+    rangeLabel: sportCurrentAnalysis.rangeLabel,
+    createdAt: now,
+    updatedAt: now,
+    content: normalizeSportMarkdown(sportCurrentAnalysis.content),
+    summary: makeSportAnalysisSummary(sportCurrentAnalysis.content),
+    recordCount: sportCurrentAnalysis.recordCount,
+  };
+  data.archives.unshift(archive);
+  persistSportAnalysisData(data);
+  clearSportAnalysisPreview();
+  sportExpandedAnalysisId = null;
+  renderSportAnalysisArchive();
+  showToast('分析结果已保存并同步。');
+}
+
+function copySportAnalysisDraft() {
+  copySportText(sportCurrentAnalysis?.content || '');
+}
+
+function renderSportAnalysisArchive() {
+  const host = document.getElementById('sportAnalysisArchiveList');
+  const counter = document.getElementById('sportAnalysisCount');
   if (!host) return;
-  const raw = Store.read(SPORT_ANALYSIS_KEY, null);
-  if (!raw?.markdown) {
-    host.innerHTML = '<div class="result-placeholder info"><span class="result-icon">📊</span><p>选择时间范围后点击「分析我的运动数据」。</p></div>';
+  const archives = loadSportAnalysisData().archives;
+  if (counter) counter.textContent = `${archives.length} 条`;
+  if (!archives.length) {
+    host.innerHTML = '<p class="sport-plan-empty">暂无已保存的分析记录。</p>';
     return;
   }
-  host.innerHTML = `
-    <article class="markdown-body">${renderSportMarkdown(raw.markdown)}</article>
-    <div class="sport-analysis-actions">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="copyLastSportAnalysis()">复制分析</button>
+  host.innerHTML = archives.map(item => {
+    const id = escapeSportHTML(item.id);
+    const expanded = item.id === sportExpandedAnalysisId;
+    const title = item.title || buildSportAnalysisTitle(item.range, item.createdAt);
+    const rangeLabel = item.rangeLabel || SPORT_ANALYSIS_RANGE_LABEL[item.range] || '所选范围';
+    const savedDate = /^\d{4}-\d{2}-\d{2}/.test(String(item.createdAt || ''))
+      ? String(item.createdAt).slice(0, 10) : '—';
+    const summary = item.summary || makeSportAnalysisSummary(item.content || '');
+    return `
+    <div class="sport-analysis-item${expanded ? ' is-expanded' : ''}">
+      <div class="sport-analysis-item-main" role="button" tabindex="0"
+        aria-expanded="${expanded}" aria-label="${expanded ? '收起' : '查看'} ${escapeSportHTML(title)}"
+        onclick="toggleSportAnalysis('${id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleSportAnalysis('${id}')}">
+        <strong>${escapeSportHTML(title)}</strong>
+        <span class="sport-analysis-item-meta">${escapeSportHTML(rangeLabel)} · 保存于 ${escapeSportHTML(savedDate)}${item.recordCount ? ` · ${item.recordCount} 条打卡` : ''}</span>
+        <p class="sport-analysis-item-summary">${escapeSportHTML(summary)}</p>
+      </div>
+      <div class="sport-analysis-item-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="toggleSportAnalysis('${id}')">${expanded ? '收起' : '查看'}</button>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="openSportAnalysisEditModal('${id}')">编辑</button>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="copySportAnalysis('${id}')">复制</button>
+        <button class="btn btn-danger btn-sm" type="button" onclick="deleteSportAnalysis('${id}')">删除</button>
+      </div>
+      ${expanded ? `
+      <div class="sport-analysis-detail">
+        <div class="sport-analysis-detail-head">
+          <strong>${escapeSportHTML(title)}</strong>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="toggleSportAnalysis('${id}')">收起</button>
+        </div>
+        <article class="markdown-body">${renderSportMarkdown(item.content || '')}</article>
+      </div>` : ''}
     </div>`;
-  if (tag) tag.textContent = '最近一次';
+  }).join('');
+}
+
+/** 点击标题/查看切换内联展开；一次只展开一条，默认全部折叠 */
+function toggleSportAnalysis(id) {
+  sportExpandedAnalysisId = sportExpandedAnalysisId === id ? null : id;
+  renderSportAnalysisArchive();
+}
+
+function findSportAnalysis(id) {
+  return loadSportAnalysisData().archives.find(item => item.id === id) || null;
+}
+
+function copySportAnalysis(id) {
+  copySportText(findSportAnalysis(id)?.content || '');
+}
+
+function copyLastSportAnalysis() {
+  copySportText(loadSportAnalysisData().archives[0]?.content || '');
+}
+
+function openSportAnalysisEditModal(id) {
+  const item = findSportAnalysis(id);
+  if (!item) { showToast('未找到该分析记录。', 'error'); return; }
+  const overlay = showModal('编辑运动分析', `
+    <form id="sportAnalysisEditForm" onsubmit="return false;">
+      <div class="form-group">
+        <label for="sportAnalysisEditTitle">分析标题 <span class="required">*</span></label>
+        <input id="sportAnalysisEditTitle" class="form-control" type="text" value="${escapeSportHTML(item.title || '')}">
+      </div>
+      <div class="form-group">
+        <label for="sportAnalysisEditContent">分析正文 <span class="required">*</span></label>
+        <textarea id="sportAnalysisEditContent" class="form-control" rows="14">${escapeSportHTML(item.content || '')}</textarea>
+      </div>
+    </form>`, `
+    <button class="btn btn-ghost" type="button" onclick="closeModal(this)">取消</button>
+    <button class="btn btn-primary" type="button" onclick="saveSportAnalysisEdit('${escapeSportHTML(id)}')">保存修改</button>`);
+  overlay?.querySelector('.modal')?.classList.add('modal-lg');
+  document.getElementById('sportAnalysisEditTitle')?.focus();
+}
+
+function saveSportAnalysisEdit(id) {
+  const title = String(document.getElementById('sportAnalysisEditTitle')?.value || '').trim();
+  const content = normalizeSportMarkdown(document.getElementById('sportAnalysisEditContent')?.value || '');
+  if (!title) { showToast('请填写分析标题。', 'error'); return; }
+  if (!content) { showToast('请填写分析正文。', 'error'); return; }
+  const data = loadSportAnalysisData();
+  const index = data.archives.findIndex(item => item.id === id);
+  if (index < 0) { showToast('未找到该分析记录。', 'error'); return; }
+  data.archives[index] = {
+    ...data.archives[index],
+    title,
+    content,
+    summary: makeSportAnalysisSummary(content),
+    updatedAt: new Date().toISOString(),
+  };
+  persistSportAnalysisData(data);
+  closeTopSportModal();
+  sportExpandedAnalysisId = null;
+  renderSportAnalysisArchive();
+  showToast('分析归档已更新并同步。');
+}
+
+function deleteSportAnalysis(id) {
+  if (!window.confirm('确定删除这条运动分析归档吗？')) return;
+  const data = loadSportAnalysisData();
+  persistSportAnalysisData({ archives: data.archives.filter(item => item.id !== id) });
+  if (sportExpandedAnalysisId === id) sportExpandedAnalysisId = null;
+  renderSportAnalysisArchive();
+  showToast('分析归档已删除并同步。');
+}
+
+/** 兼容旧调用：页面加载默认只渲染折叠归档，不自动展开历史正文 */
+function renderSavedSportAnalysis() {
+  renderSportAnalysisArchive();
 }
 
 function closeTopSportModal() {
@@ -1118,8 +1342,9 @@ renderSportNotice('填写上方需求并点击「生成今日训练计划」，�
 renderSavedSportAnalysis();
 Store.onReady(() => {
   migrateLegacyFitnessLogs();
-  /* 云端同步后若之前展开的计划已不存在，自动收起，避免展开区指向失效条目 */
+  /* 云端同步后若之前展开的计划/分析已不存在，自动收起，避免展开区指向失效条目 */
   if (sportExpandedPlanId && !findSportPlan(sportExpandedPlanId)) sportExpandedPlanId = null;
+  if (sportExpandedAnalysisId && !findSportAnalysis(sportExpandedAnalysisId)) sportExpandedAnalysisId = null;
   renderSportPlanList();
   renderSportWeekBoard();
   renderSavedSportAnalysis();

@@ -4255,7 +4255,8 @@ table.fitness-gradebook-table .fitness-gb-note {
   margin: 0;
 }
 
-.sport-plan-item {
+.sport-plan-item,
+.sport-analysis-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -4266,15 +4267,21 @@ table.fitness-gradebook-table .fitness-gb-note {
   background: var(--bg);
 }
 
-.sport-plan-item.is-expanded { border-color: var(--primary); background: var(--primary-50); }
-.sport-plan-item-main {
+.sport-plan-item.is-expanded,
+.sport-analysis-item.is-expanded { border-color: var(--primary); background: var(--primary-50); }
+.sport-plan-item-main,
+.sport-analysis-item-main {
   display: flex; flex-direction: column; gap: 2px; min-width: 0;
   cursor: pointer;
 }
-.sport-plan-item-main:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
-.sport-plan-item-meta { font-size: 12px; color: var(--text-tertiary); }
-.sport-plan-item-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-.sport-plan-detail {
+.sport-plan-item-main:focus-visible,
+.sport-analysis-item-main:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+.sport-plan-item-meta,
+.sport-analysis-item-meta { font-size: 12px; color: var(--text-tertiary); }
+.sport-plan-item-actions,
+.sport-analysis-item-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.sport-plan-detail,
+.sport-analysis-detail {
   grid-column: 1 / -1;
   margin-top: 4px;
   padding: 12px 14px;
@@ -4282,8 +4289,20 @@ table.fitness-gradebook-table .fitness-gb-note {
   border-radius: var(--radius-md);
   background: var(--bg-card);
 }
-.sport-plan-detail-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-.sport-plan-detail-head strong { font-size: 14px; }
+.sport-plan-detail-head,
+.sport-analysis-detail-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.sport-plan-detail-head strong,
+.sport-analysis-detail-head strong { font-size: 14px; }
+.sport-analysis-item-summary {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .sport-week-nav { display: flex; align-items: center; gap: 4px; }
 
 .sport-board-stats {
@@ -4319,8 +4338,25 @@ table.fitness-gradebook-table .fitness-gb-note {
   margin-bottom: var(--space-md);
 }
 .sport-analysis-controls select { width: auto; min-width: 130px; }
-.sport-analysis-result { min-height: 80px; }
-.sport-analysis-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+.sport-analysis-archive { margin-bottom: var(--space-md); }
+.sport-analysis-archive-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 8px; font-size: 13px;
+}
+.sport-analysis-archive-list { display: flex; flex-direction: column; gap: 8px; }
+.sport-analysis-result { min-height: 0; }
+.sport-analysis-result:empty { display: none; }
+.sport-analysis-preview {
+  padding: 12px 14px;
+  border: 1px solid var(--border-dark);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+}
+.sport-analysis-preview-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 10px; font-size: 14px;
+}
+.sport-analysis-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .sport-analysis-result .result-placeholder { min-height: 80px; }
 
 .sport-day-section { margin-bottom: var(--space-lg); }
@@ -4624,8 +4660,11 @@ table.fitness-gradebook-table .fitness-gb-note {
   body .fitness-week-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   body .sport-equipment-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   body .fitness-equipment-chip { min-height: 38px; padding: 8px 10px; font-size: 14px; }
-  body .sport-plan-item { grid-template-columns: 1fr; gap: 8px; }
-  body .sport-plan-item-actions { justify-content: flex-start; }
-  body .sport-plan-detail { grid-column: 1; padding: 10px; }
+  body .sport-plan-item,
+  body .sport-analysis-item { grid-template-columns: 1fr; gap: 8px; }
+  body .sport-plan-item-actions,
+  body .sport-analysis-item-actions { justify-content: flex-start; }
+  body .sport-plan-detail,
+  body .sport-analysis-detail { grid-column: 1; padding: 10px; }
   body .sport-day-record { flex-direction: column; align-items: stretch; }
 }

@@ -93,11 +93,32 @@ await test('⑥ 今日训练计划折叠/展开交互', () => {
   includes(SPORT, 'sportExpandedPlanId = sportExpandedPlanId === id ? null : id;', '再次点击收起');
   includes(SPORT, 'class="sport-plan-detail"', '展开区内联显示完整内容');
   includes(SPORT, 'if (sportExpandedPlanId === id) sportExpandedPlanId = null;', '删除展开条目后关闭展开');
-  includes(CSS, '.sport-plan-detail {', '展开区样式存在');
+  includes(CSS, '.sport-plan-detail,', '展开区样式存在');
   includes(CSS, 'grid-column: 1 / -1;', '展开区跨整行显示');
   const planResult = SPORT.match(/function saveSportPlanToToday\(\)[\s\S]*?\n\}/);
   assert(planResult && /clearSportPlanPreview\(\)/.test(planResult[0])
     && /sportExpandedPlanId = null/.test(planResult[0]), '保存成功后必须清空预览并保持折叠');
+});
+
+await test('⑦ AI 运动数据分析归档保存与折叠交互', () => {
+  includes(SPORT, 'sportAnalysisArchiveList', '归档列表容器存在');
+  includes(SPORT, 'sportAnalysisResult', '当前生成结果预览区存在');
+  includes(SPORT, 'let sportExpandedAnalysisId = null;', '归档默认全部折叠、一次只展开一条');
+  includes(SPORT, 'function saveSportAnalysisResult()', '保存为归档记录');
+  includes(SPORT, 'function clearSportAnalysisPreview()', '保存后清空大段预览');
+  includes(SPORT, 'function toggleSportAnalysis(id)', '标题/查看切换内联展开');
+  includes(SPORT, 'sportExpandedAnalysisId = sportExpandedAnalysisId === id ? null : id;', '再次点击收起');
+  includes(SPORT, 'function openSportAnalysisEditModal(id)', '编辑标题与正文');
+  includes(SPORT, 'function copySportAnalysis(id)', '复制完整正文');
+  includes(SPORT, 'function deleteSportAnalysis(id)', '二次确认删除归档');
+  includes(SPORT, 'makeSportAnalysisSummary', '生成内容摘要');
+  includes(SPORT, 'loadSportAnalysisData', '兼容旧版最近一次分析结果迁移');
+  includes(SPORT, 'Store.write(SPORT_ANALYSIS_KEY, value', '归档通过 Store 持久化并同步云端');
+  includes(CSS, '.sport-analysis-item', '紧凑卡片样式存在');
+  includes(CSS, '.sport-analysis-result:empty', '保存后预览区不占高度');
+  const saveFn = SPORT.match(/function saveSportAnalysisResult\(\)[\s\S]*?\n\}/);
+  assert(saveFn && /clearSportAnalysisPreview\(\)/.test(saveFn[0])
+    && /sportExpandedAnalysisId = null/.test(saveFn[0]), '保存成功后必须折叠预览并重置展开状态');
 });
 
 const failed = results.filter(item => !item.ok);
