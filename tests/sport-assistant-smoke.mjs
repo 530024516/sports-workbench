@@ -103,22 +103,32 @@ await test('⑥ 今日训练计划折叠/展开交互', () => {
 await test('⑦ AI 运动数据分析归档保存与折叠交互', () => {
   includes(SPORT, 'sportAnalysisArchiveList', '归档列表容器存在');
   includes(SPORT, 'sportAnalysisResult', '当前生成结果预览区存在');
-  includes(SPORT, 'let sportExpandedAnalysisId = null;', '归档默认全部折叠、一次只展开一条');
+  includes(SPORT, 'let expandedAnalysisId = null;', '归档默认全部折叠、一次只展开一条');
   includes(SPORT, 'function saveSportAnalysisResult()', '保存为归档记录');
   includes(SPORT, 'function clearSportAnalysisPreview()', '保存后清空大段预览');
+  includes(SPORT, 'function bindSportAnalysisArchiveEvents()', '事件委托绑定在列表容器');
+  includes(SPORT, "host.addEventListener('click'", '点击委托到列表容器');
+  includes(SPORT, 'data-analysis-id', '卡片使用 data-analysis-id 传递 id');
+  includes(SPORT, 'data-action="view-analysis"', '查看动作通过 data-action 分发');
+  includes(SPORT, 'class="analysis-card-header', '卡片标题支持事件委托');
   includes(SPORT, 'function toggleSportAnalysis(id)', '标题/查看切换内联展开');
-  includes(SPORT, 'sportExpandedAnalysisId = sportExpandedAnalysisId === id ? null : id;', '再次点击收起');
+  includes(SPORT, 'expandedAnalysisId = expandedAnalysisId === item.id ? null : item.id;', '再次点击收起');
+  includes(SPORT, 'console.warn(\'[运动分析] 未找到对应归档记录\'', '找不到 id 时打印实际存储 id 列表');
+  includes(SPORT, 'storedIds: archives.map', '诊断日志输出实际存储 id 列表');
+  includes(SPORT, 'function stableSportAnalysisId(', '旧记录生成确定性稳定 id');
   includes(SPORT, 'function openSportAnalysisEditModal(id)', '编辑标题与正文');
   includes(SPORT, 'function copySportAnalysis(id)', '复制完整正文');
   includes(SPORT, 'function deleteSportAnalysis(id)', '二次确认删除归档');
   includes(SPORT, 'makeSportAnalysisSummary', '生成内容摘要');
   includes(SPORT, 'loadSportAnalysisData', '兼容旧版最近一次分析结果迁移');
   includes(SPORT, 'Store.write(SPORT_ANALYSIS_KEY, value', '归档通过 Store 持久化并同步云端');
-  includes(CSS, '.sport-analysis-item', '紧凑卡片样式存在');
+  includes(CSS, '.analysis-card-header', '卡片标题样式存在');
   includes(CSS, '.sport-analysis-result:empty', '保存后预览区不占高度');
+  const archiveHTML = SPORT.match(/function renderSportAnalysisArchive\(\)[\s\S]*?\n\}/);
+  assert(archiveHTML && !/onclick=/.test(archiveHTML[0]), '归档列表渲染不得依赖内联 onclick');
   const saveFn = SPORT.match(/function saveSportAnalysisResult\(\)[\s\S]*?\n\}/);
   assert(saveFn && /clearSportAnalysisPreview\(\)/.test(saveFn[0])
-    && /sportExpandedAnalysisId = null/.test(saveFn[0]), '保存成功后必须折叠预览并重置展开状态');
+    && /expandedAnalysisId = null/.test(saveFn[0]), '保存成功后必须折叠预览并重置展开状态');
 });
 
 const failed = results.filter(item => !item.ok);

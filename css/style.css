@@ -4270,12 +4270,14 @@ table.fitness-gradebook-table .fitness-gb-note {
 .sport-plan-item.is-expanded,
 .sport-analysis-item.is-expanded { border-color: var(--primary); background: var(--primary-50); }
 .sport-plan-item-main,
-.sport-analysis-item-main {
+.sport-analysis-item-main,
+.analysis-card-header {
   display: flex; flex-direction: column; gap: 2px; min-width: 0;
   cursor: pointer;
 }
 .sport-plan-item-main:focus-visible,
-.sport-analysis-item-main:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+.sport-analysis-item-main:focus-visible,
+.analysis-card-header:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
 .sport-plan-item-meta,
 .sport-analysis-item-meta { font-size: 12px; color: var(--text-tertiary); }
 .sport-plan-item-actions,
