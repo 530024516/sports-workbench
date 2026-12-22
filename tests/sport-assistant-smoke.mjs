@@ -1,0 +1,83 @@
+/* 运动训练助手：同步键 / schema / 启动保护 / AI 提示词 / 旧数据迁移 / 移动端适配 */
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+const require = createRequire(import.meta.url);
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = file => fs.readFileSync(path.join(ROOT, file), 'utf8');
+const STORE = read('js/store.js');
+const SCHEMA = read('lib/store-schema.js');
+const AI_CORE = read('lib/ai-core.js');
+const SPORT = read('js/fitness-assistant.js');
+const HTML = read('fitness-assistant.html');
+const CSS = read('css/style.css');
+
+const results = [];
+async function test(name, fn) {
+  try { await fn(); results.push({ name, ok: true }); }
+  catch (error) { results.push({ name, ok: false, error }); console.error(`  ❌ ${name}: ${error.message}`); }
+}
+function assert(condition, message) { if (!condition) throw new Error(message); }
+function includes(source, needle, message) { assert(source.includes(needle), message); }
+
+await test('① 三键同步映射与启动保护', () => {
+  const keysBlock = STORE.match(/const STORE_KEYS = \[[\s\S]*?\n\];/);
+  assert(keysBlock, 'STORE_KEYS 存在');
+  ['pe_sport_plans_v1', 'pe_sport_checkins_v1', 'pe_sport_analysis_v1'].forEach(key => {
+    includes(keysBlock[0], `'${key}'`, `${key} 进入 STORE_KEYS`);
+    includes(SCHEMA, `${key}: { table: 'app_settings'`, `${key} 映射到 app_settings`);
+    includes(STORE, `'${key}'`, `${key} 在启动保护键清单中`);
+  });
+  const schema = require(path.join(ROOT, 'lib/store-schema.js'));
+  ['pe_sport_plans_v1', 'pe_sport_checkins_v1', 'pe_sport_analysis_v1'].forEach(key => {
+    assert(schema.STORE_KEYS.includes(key), `schema 同步键包含 ${key}`);
+    equal(schema.STORE_SCHEMA[key]?.singleton, true, `${key} 为单例`);
+  });
+  function equal(actual, expected, message) {
+    assert(actual === expected, `${message}（实际 ${actual}）`);
+  }
+});
+
+await test('② AI 提示词支持任意项目/目标、无部位限制', () => {
+  includes(AI_CORE, 'SPORT_ASSISTANT_SYSTEM_PROMPT', '运动训练助手系统提示词存在');
+  includes(AI_CORE, 'const fullPrompt = String(input?.prompt', 'fitness 类型支持前端完整 prompt');
+  includes(AI_CORE, 'buildFitnessRequest,', '导出 buildFitnessRequest');
+  includes(SPORT, "type: 'fitness'", '沿用统一 AI 配置入口');
+  includes(SPORT, '配速 min/km', '跑步要求配速');
+  includes(SPORT, '1 分钟目标次数', '跳绳要求 1 分钟计数');
+  includes(SPORT, '失误/死绳控制', '跳绳要求失误控制');
+  includes(SPORT, '组数与每组次数', '力量类要求组数次数');
+  assert(!/bodyPart/.test(SPORT), '新版页面不再使用身体部位限制');
+});
+
+await test('③ 打卡动态字段与自动配速/汇总', () => {
+  includes(SPORT, 'parseDurationToSeconds', '支持 25:30 或秒数');
+  includes(SPORT, 'computePace', '自动计算配速');
+  includes(SPORT, 'parseReps', '支持 10,10,8 汇总总次数');
+  includes(SPORT, 'sportFieldCategory', '按项目动态切换字段');
+  includes(SPORT, 'sportCheckinCustom', '支持自定义项目');
+});
+
+await test('④ 旧数据迁移 + 云端优先防覆盖', () => {
+  includes(SPORT, 'LEGACY_FITNESS_LOG_KEY', '引用旧 pe_fitness_weekly_log_v1');
+  includes(SPORT, "migrateLegacyFitnessLogs()", '启动时执行旧数据迁移');
+  includes(SPORT, 'Store.onReady', 'Store 就绪/同步后重绘');
+  includes(STORE, 'BOOT_GUARDED_KEYS', '复用启动空反推保护');
+  includes(STORE, '_hasRealContent', '使用真实内容判空');
+});
+
+await test('⑤ 手机端单列适配与页面结构', () => {
+  includes(HTML, 'width=device-width, initial-scale=1.0, maximum-scale=1.0', 'viewport 完整');
+  includes(HTML, 'js/ai-config.js', '沿用 AI 配置方式');
+  includes(CSS, 'body .fitness-assistant-layout { grid-template-columns: 1fr !important; }', '手机端单列');
+  includes(CSS, 'body .sport-form-grid,', '表单手机端单列');
+  includes(SPORT, '＋ 今日打卡', '顶部提供今日打卡入口');
+  includes(SPORT, 'openSportDayDetail', '点击某天打开单日详情');
+  includes(SPORT, 'analyzeSportData', 'AI 运动数据分析入口');
+});
+
+const failed = results.filter(item => !item.ok);
+console.log(`\n🏃 运动训练助手测试：${results.length - failed.length}/${results.length} 通过\n`);
+if (failed.length) process.exit(1);

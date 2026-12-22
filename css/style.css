@@ -4200,6 +4200,131 @@ table.fitness-gradebook-table .fitness-gb-note {
   .guest-perm-grid { grid-template-columns: 1fr; }
 }
 
+/* ========== 运动训练助手：计划 / 打卡看板 / 分析 ========== */
+.sport-quick-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.sport-quick-tag {
+  padding: 5px 11px;
+  border: 1px dashed var(--border-dark);
+  border-radius: 16px;
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.sport-quick-tag:hover {
+  border-color: var(--primary);
+  color: var(--primary-dark);
+  background: var(--primary-50);
+}
+
+.sport-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 var(--space-md);
+}
+
+.sport-inline-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px;
+  gap: 8px;
+}
+
+.sport-plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: var(--space-md);
+}
+
+.sport-plan-empty,
+.sport-empty {
+  font-size: 13px;
+  color: var(--text-tertiary);
+  margin: 0;
+}
+
+.sport-plan-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+
+.sport-plan-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sport-plan-item-meta { font-size: 12px; color: var(--text-tertiary); }
+.sport-plan-item-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.sport-week-nav { display: flex; align-items: center; gap: 4px; }
+
+.sport-board-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: var(--space-md);
+}
+
+.sport-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--primary-50);
+}
+
+.sport-stat strong { font-size: 20px; color: var(--primary-dark); }
+.sport-stat span { font-size: 12px; color: var(--text-secondary); }
+.sport-sport-summary {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.7;
+}
+
+.sport-analysis-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: var(--space-md);
+}
+.sport-analysis-controls select { width: auto; min-width: 130px; }
+.sport-analysis-result { min-height: 80px; }
+.sport-analysis-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+.sport-analysis-result .result-placeholder { min-height: 80px; }
+
+.sport-day-section { margin-bottom: var(--space-lg); }
+.sport-day-section h3 { margin: 0 0 10px; font-size: 15px; }
+.sport-day-record,
+.sport-day-plan {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+.sport-day-record-main { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--text-secondary); }
+.sport-day-record-main strong { font-size: 14px; color: var(--text-primary); }
+.sport-day-record-note { margin: 4px 0 0; font-size: 12px; color: var(--text-tertiary); white-space: pre-wrap; }
+.sport-day-record-actions { display: flex; gap: 4px; flex-shrink: 0; }
+.sport-day-plan { display: block; }
+.sport-day-plan strong { display: block; margin-bottom: 6px; }
+
 /* 手机端专属容器：桌面端默认不渲染，窄屏媒体查询里再打开 */
 .mobile-bottom-nav,
 .mobile-more-backdrop,
@@ -4468,4 +4593,16 @@ table.fitness-gradebook-table .fitness-gb-note {
   /* ---------- 13. 设置与游客权限 ---------- */
   body .guest-perm-grid { grid-template-columns: 1fr !important; }
   body .guest-perm-row { min-height: 44px; align-items: center; }
+
+  /* ---------- 14. 运动训练助手 ---------- */
+  body .fitness-assistant-layout { grid-template-columns: 1fr !important; }
+  body .sport-form-grid,
+  body .sport-inline-fields { grid-template-columns: 1fr !important; }
+  body .sport-form-grid { gap: 0; }
+  body .sport-quick-tags,
+  body .sport-week-nav,
+  body .sport-analysis-controls { flex-wrap: wrap; }
+  body .fitness-week-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body .sport-plan-item { flex-direction: column; align-items: stretch; gap: 8px; }
+  body .sport-day-record { flex-direction: column; align-items: stretch; }
 }

@@ -41,6 +41,10 @@ const STORE_KEYS = [
   'pe_courses',
   'pe_todos_v1',
   'pe_fitness_weekly_log_v1',
+  // 🏃 运动训练助手：计划 / 打卡 / 分析结果（单例，跨设备同步）
+  'pe_sport_plans_v1',
+  'pe_sport_checkins_v1',
+  'pe_sport_analysis_v1',
   'pe_schedule_v1',
   'pe_big_unit_design_v1',
   // 离线资源库：本地优先读写，联网时同步到 Supabase offline_resources 表
@@ -304,6 +308,7 @@ const CLEARED_MARKER_TTL_MS = 10 * 60 * 1000;
  */
 const BOOT_GUARDED_KEYS = [
   'pe_sports_kb_v1', 'pe_team_training_v1', 'pe_schedule_v1', 'pe_lesson_plans',
+  'pe_sport_plans_v1', 'pe_sport_checkins_v1', 'pe_sport_analysis_v1',
 ];
 // 整体判定为"未连接"后的定时重连（有上限，不会无限重试）
 // ⚡ 线上（Vercel 冷启动慢）8 秒一发太密：拉长到 30 秒，并主要靠窗口 focus 事件驱动补一次。
