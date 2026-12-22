@@ -506,6 +506,16 @@ function isFitnessValueValid(value, testType) {
   return Number.isFinite(value) && (testType === 'sitReach' || value > 0);
 }
 
+/** 计时项目复用 fitness-import.js 的统一时间解析（1'53" / 1:53 → 秒），田赛/计数类按数值 */
+function parseFitnessInputValue(raw, testType) {
+  if (typeof isFitnessTimeItem === 'function' && isFitnessTimeItem(testType)
+    && typeof parseTimeToSeconds === 'function') {
+    return parseTimeToSeconds(raw);
+  }
+  const numeric = Number(raw);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
 function renderQuickEntryRoster() {
   const grade = document.getElementById('quickEntryGrade').value;
   const className = document.getElementById('quickEntryClass').value;
@@ -574,7 +584,7 @@ function saveQuickEntry() {
       .filter(input => input.value.trim())
       .map(input => {
         const student = DB.getFitnessStudentById(input.dataset.studentId);
-        const value = Number(input.value);
+        const value = parseFitnessInputValue(input.value, testType);
         if (!student || !isFitnessValueValid(value, testType)) {
           // 兜底不能吐内部 id（那是「姓名+班级+年级」的哈希），否则报错信息又是一串乱码
           throw new Error(`${student?.name || '该学生'} 成绩格式不正确`);
@@ -617,10 +627,10 @@ function updateGradePreview() {
   const gender = document.getElementById('studentGenderInput')?.value || '';
   const grade = document.getElementById('studentGradeInput')?.value || '';
   const testType = document.getElementById('testTypeSelect').value;
-  const value = parseFloat(document.getElementById('valueInput').value);
+  const value = parseFitnessInputValue(document.getElementById('valueInput').value, testType);
 
   const preview = document.getElementById('gradePreview');
-  if (!name || !gender || !grade || !testType || isNaN(value)) {
+  if (!name || !gender || !grade || !testType || value === null || !Number.isFinite(value)) {
     preview.style.display = 'none';
     return;
   }
@@ -652,7 +662,7 @@ function saveRecord() {
   if (!data.testType) { showToast('请选择测试项目', 'error'); return; }
   if (data.value === '') { showToast('请输入成绩', 'error'); return; }
   if (!data.testDate) { showToast('请选择测试日期', 'error'); return; }
-  const value = Number(data.value);
+  const value = parseFitnessInputValue(data.value, data.testType);
   if (!isFitnessValueValid(value, data.testType)) {
     showToast(data.testType === 'sitReach' ? '成绩必须是有效数字' : '成绩必须为大于 0 的有效数字', 'error');
     return;

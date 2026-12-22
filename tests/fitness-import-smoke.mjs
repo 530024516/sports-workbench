@@ -85,7 +85,8 @@ function createEnv(options = {}) {
   new vm.Script(DATA_SOURCE, { filename: 'js/data.js' }).runInContext(ctx);
   new vm.Script(`${IMPORT_SOURCE}\n;globalThis.__api = {
     FITNESS_TEMPLATE_COLUMNS, FITNESS_TEMPLATE_ITEM_KEYS, FITNESS_DOWNLOAD_ITEM_KEYS,
-    normalizeFitnessHeader, matchFitnessHeader, parseFitnessNumber, normalizeFitnessGender,
+    normalizeFitnessHeader, matchFitnessHeader, parseFitnessNumber, parseTimeToSeconds,
+    isFitnessTimeItem, normalizeFitnessGender,
     parseFitnessClassCode, parseFitnessClassCodeDetailed, fitnessAcademicStartYear,
     fitnessGradeNumberToText, fitnessClassCodeFromGradeClass,
     resolveFitnessRowStudent, detectFitnessHeaderRow, parseFitnessTemplateRows,
@@ -354,6 +355,53 @@ await test('⑲ 导入 202601：自动回填一年级、参与国标算分、无
     '真正无效编号仍给出明确警告');
   assert(invalidParsed.warnings.some(message => message.includes('缺少年级')),
     '既无年级又无法解析时才提示缺少年级');
+});
+
+await test('⑳ 统一时间解析 parseTimeToSeconds：分秒/冒号/纯数字/Excel 时间序列值', () => {
+  const cases = [
+    ["1' 53\"", 113], ["1'54\"", 114], ["2' 02\"", 122], ["2'20\"", 140],
+    ['1′53″', 113], ['1’53”', 113], ['1分53秒', 113], ['1分53', 113], ["1'53", 113],
+    ['1:53', 113], ['1：53', 113], ['01:53', 113],
+    ['0:01:53', 113], ['00:01:53', 113], ['1:53:20', 6800],
+    ['8.5', 8.5], ['27', 27], ['153', 153],
+    ['１\' ５３"', 113], ['', null], ['   ', null], ['abc', null],
+  ];
+  cases.forEach(([raw, expected]) => {
+    equal(API.parseTimeToSeconds(raw), expected, `parseTimeToSeconds(${JSON.stringify(raw)}) → ${expected}`);
+  });
+  equal(API.parseTimeToSeconds(9.1), 9.1, '普通小数 9.1 不误转');
+  equal(API.parseTimeToSeconds(0.00130787), 113, 'Excel 时间序列 0.00130787 → 113 秒');
+  equal(API.parseTimeToSeconds(0.00130787, { excelTimeFraction: false }), 0.00130787, '可关闭 Excel 序列换算');
+
+  assert(API.isFitnessTimeItem('run50') && API.isFitnessTimeItem('run50x8')
+    && API.isFitnessTimeItem('run800') && API.isFitnessTimeItem('run1000')
+    && API.isFitnessTimeItem('endurance'), '所有计时类项目走 parseTimeToSeconds');
+  assert(!API.isFitnessTimeItem('jumpRope') && !API.isFitnessTimeItem('sitUps')
+    && !API.isFitnessTimeItem('standingJump') && !API.isFitnessTimeItem('vitalCapacity'),
+    '田赛/计数类不走时间解析');
+  equal(API.parseFitnessNumber('8.5'), 8.5, '田赛/计数类仍按数值解析');
+});
+
+await test('㉑ 导入 50×8 分秒格式：存 113 秒而非 153 秒，国标得分与总分同步修正', () => {
+  const opts = { testDate: '2026-12-22', semester: '2026秋', now: new Date('2026-12-22T12:00:00') };
+  const rows = [HEADER, row('孙七', '1', [140, 35, 2500, 8.5, 12, 150, '', "1' 53\""], '202201')];
+  const parsed = API.parseFitnessTemplateRows(rows, opts);
+  const run50x8 = parsed.records.find(record => record.testType === 'run50x8');
+  assert(run50x8, '50×8 往返跑应成功导入');
+  equal(run50x8.value, 113, "1' 53\" 应解析为 113 秒，而不是 153 秒");
+  equal(run50x8.grade, '五年级', '50×8 记录带正确年级用于国标算分');
+  equal(parsed.records.find(record => record.testType === 'run50').value, 8.5, '50米短跑 8.5 秒不被误转');
+  const correctScore = API.DB.getFitnessScore(113, 'run50x8', '男', '五年级');
+  const wrongScore = API.DB.getFitnessScore(153, 'run50x8', '男', '五年级');
+  assert(correctScore && wrongScore && correctScore.score > wrongScore.score,
+    '按 113 秒算分高于误判成 153 秒，总分同步修正');
+  assert(!parsed.warnings.some(message => message.includes('不是有效时间或秒数')),
+    '分秒格式不再产生解析警告');
+
+  const colonRows = [HEADER, row('周八', '1', [140, 35, 2500, 8.5, 12, 150, 40, '0:01:53'], '202201')];
+  const colonParsed = API.parseFitnessTemplateRows(colonRows, opts);
+  equal(colonParsed.records.find(record => record.testType === 'run50x8').value, 113,
+    '0:01:53 导入后同样为 113 秒');
 });
 
 const failed = results.filter(item => !item.ok);

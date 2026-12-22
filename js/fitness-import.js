@@ -157,6 +157,64 @@ function parseFitnessNumber(raw) {
   return Number.isFinite(value) ? value : null;
 }
 
+/** 计时类项目（成绩统一以「秒」保存），包括国标 50米跑 / 50米×8往返跑及常见中长跑列 */
+const FITNESS_TIME_ITEM_KEYS = [
+  'run50', 'run50x8', 'run100', 'run200', 'run400', 'run800', 'run1000', 'run1500', 'endurance',
+];
+
+function isFitnessTimeItem(testType) {
+  const key = String(testType || '');
+  return FITNESS_TIME_ITEM_KEYS.includes(key)
+    || /^run\d+|endurance|耐力|往返跑|米跑|长跑/i.test(key);
+}
+
+/**
+ * 计时类项目统一时间解析 → 秒数（禁止用 replace(/[^\d]/g,'') 粗暴提取数字）：
+ *   1' 53" / 1'53" / 1′53″ / 1'53 / 1’53” / 1分53秒 / 1分53 → 分钟*60+秒
+ *   1:53 / 1：53 / 01:53 → 分:秒；0:01:53 / 00:01:53 → 时:分:秒
+ *   纯数字 8.5 / 9.1 / 27 / 153 → 按现有秒数含义，绝不重复乘 60
+ *   Excel 时间序列值（num < 1，如 0.00130787 = 1分53秒）→ Math.round(num * 86400)
+ *   空值 / 无法识别 → null
+ */
+function parseTimeToSeconds(raw, options = {}) {
+  if (raw === null || raw === undefined) return null;
+  const allowExcelFraction = options.excelTimeFraction !== false;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 0) return null;
+    if (allowExcelFraction && raw > 0 && raw < 1) return Math.round(raw * 86400);
+    return raw;
+  }
+  const text = String(raw).trim();
+  if (!text) return null;
+  /* 全角数字/冒号/句点归一化，兼容模板里老师手打的全角符号 */
+  const normalized = text
+    .replace(/[０-９]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
+    .replace(/[．。]/g, '.')
+    .replace(/[：﹕]/g, ':');
+  /* ① 分秒写法：1' 53"、1′53″、1’53”、1'53、1分53秒、1分53 */
+  const minSec = normalized.match(/^(\d+)\s*['’′分]\s*(\d+(?:\.\d+)?)\s*(?:["”″秒]?)?$/);
+  if (minSec) return Number(minSec[1]) * 60 + Number(minSec[2]);
+  const onlyMin = normalized.match(/^(\d+)\s*['’′分]$/);
+  if (onlyMin) return Number(onlyMin[1]) * 60;
+  /* ② 冒号写法：1:53（分:秒）或 0:01:53（时:分:秒） */
+  const colon = normalized.match(/^(\d+)\s*:\s*(\d+)(?:\s*:\s*(\d+(?:\.\d+)?))?$/);
+  if (colon) {
+    const first = Number(colon[1]);
+    const second = Number(colon[2]);
+    if (colon[3] !== undefined) return first * 3600 + second * 60 + Number(colon[3]);
+    return first * 60 + second;
+  }
+  /* ③ 纯数字：秒数原样保留；仅 Excel 小于 1 的时间序列值按天换算 */
+  const plain = normalized.replace(/[,\s]/g, '').replace(/秒$/, '');
+  if (/^\d+(?:\.\d+)?$/.test(plain)) {
+    const value = Number(plain);
+    if (!Number.isFinite(value)) return null;
+    if (allowExcelFraction && value > 0 && value < 1) return Math.round(value * 86400);
+    return value;
+  }
+  return null;
+}
+
 /* ==========================================================================
  * 四、从表格行里直接解析学生信息（不查任何名单）
  * ========================================================================== */
@@ -383,10 +441,11 @@ function parseFitnessTemplateRows(rows, options = {}) {
       const rawText = String(raw ?? '').trim();
       if (!rawText) { skipped.emptyCells += 1; return; }     // 空格子 → 只跳过这一项
 
-      const value = parseFitnessNumber(raw);
+      const isTimeItem = isFitnessTimeItem(key);
+      const value = isTimeItem ? parseTimeToSeconds(raw) : parseFitnessNumber(raw);
       if (value === null) {
         skipped.invalidCells += 1;
-        warnings.push(`第${r + 1}行「${student.name}」的${itemMeta[key]?.name || key}："${rawText}" 不是数字，已跳过这一项`);
+        warnings.push(`第${r + 1}行「${student.name}」的${itemMeta[key]?.name || key}："${rawText}" ${isTimeItem ? '不是有效时间或秒数' : '不是数字'}，已跳过这一项`);
         return;
       }
       if (typeof isFitnessValueValid === 'function' && !isFitnessValueValid(value, key)) {
