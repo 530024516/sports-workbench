@@ -351,7 +351,15 @@ async function requestSportAI(payload) {
   if (!response.ok) {
     let detail;
     try { detail = await response.json(); } catch (error) { detail = null; }
-    throw new Error(detail?.error || `AI 服务响应异常（HTTP ${response.status}）`);
+    const serverMessage = detail?.error || `AI 服务响应异常（HTTP ${response.status}）`;
+    /* 旧版后端不认识 mode:'analysis'，若仍用部位校验拦截，给出准确提示：
+       数据分析只依赖已保存的打卡记录，与训练部位无关；需重新部署服务端。 */
+    if (/训练部位|训练项目或目标关键词/.test(serverMessage)
+      && (payload?.mode === 'analysis' || String(payload?.prompt || '').includes('打卡记录'))) {
+      throw new Error('数据分析基于已保存的打卡记录生成，无需填写训练部位；'
+        + '若持续出现该提示，请确认服务端已更新并重新部署。');
+    }
+    throw new Error(serverMessage);
   }
   if (!response.body || typeof response.body.getReader !== 'function') {
     const text = await response.text();
@@ -1002,7 +1010,13 @@ async function analyzeSportData() {
   if (tag) tag.textContent = '分析中…';
   if (host) host.innerHTML = '<div class="result-placeholder info"><span class="result-icon">🤖</span><p>正在整理打卡数据并生成对比分析…</p></div>';
   try {
-    const markdown = await requestSportAI({ prompt: buildSportAnalysisPrompt(range, records) });
+    /* 📊 mode:'analysis' = 基于已保存打卡记录做数据分析，不校验训练部位。
+       bodyPart 仅作旧版后端兜底：老服务忽略 mode，看到这个字段也不会用部位校验错误拦截分析。 */
+    const markdown = await requestSportAI({
+      mode: 'analysis',
+      bodyPart: '运动数据分析',
+      prompt: buildSportAnalysisPrompt(range, records),
+    });
     const saved = { version: 1, range, markdown, recordCount: records.length, createdAt: new Date().toISOString() };
     Store.write(SPORT_ANALYSIS_KEY, saved, { label: '运动数据分析结果' });
     if (host) host.innerHTML = `

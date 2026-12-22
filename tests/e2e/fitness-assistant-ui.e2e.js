@@ -69,12 +69,16 @@ async function main() {
     hasAnalysis: Boolean(document.querySelector('#sportAnalysisResult')),
     hasQuickEntry: Boolean(document.querySelector('.page-header-actions button')),
     days: document.querySelectorAll('#sportWeekGrid .fitness-day-card').length,
+    equipmentCols: getComputedStyle(document.querySelector('#sportEquipmentOptions')).gridTemplateColumns,
+    equipmentChipHeight: Math.round(document.querySelector('.fitness-equipment-chip').getBoundingClientRect().height),
   }));
   assert(structure.hasDemand && structure.hasPlan && structure.hasBoard && structure.hasAnalysis,
     '缺少卡片结构');
   assert(structure.hasQuickEntry, '缺少顶部「今日打卡」入口');
   assert(structure.days === 7, '本周看板应有 7 天');
-  console.log('  ✅ ① 页面结构与 7 天看板');
+  assert(structure.equipmentCols.split(' ').length === 2, `器械选项应两列，实际 ${structure.equipmentCols}`);
+  assert(structure.equipmentChipHeight <= 44, `器械选项应紧凑（≤44px），实际 ${structure.equipmentChipHeight}px`);
+  console.log('  ✅ ① 页面结构、7 天看板与器械两列紧凑布局');
 
   /* ② 输入「跑步」生成含配速/距离的专项计划 */
   await page.type('#sportTarget', '跑步');
@@ -173,6 +177,7 @@ async function main() {
   await page.click('button[onclick="analyzeSportData()"]');
   await page.waitForFunction(() => document.querySelector('#sportAnalysisTag')?.textContent === '已完成', { timeout: 10000 });
   const analysisPrompt = aiPrompts.find(item => item.prompt?.includes('打卡记录'));
+  assert(analysisPrompt?.mode === 'analysis', '数据分析请求必须显式声明 mode:analysis，不校验训练部位');
   assert(analysisPrompt?.prompt?.includes('4km') && analysisPrompt?.prompt?.includes('150 次')
     && analysisPrompt?.prompt?.includes('40 次'), '分析提示词应包含跑步/引体向上/跳绳历史数据');
   const savedAnalysis = await page.evaluate(() => Store.read('pe_sport_analysis_v1', null));

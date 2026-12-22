@@ -49,7 +49,10 @@ await test('② AI 提示词支持任意项目/目标、无部位限制', () => 
   includes(SPORT, '1 分钟目标次数', '跳绳要求 1 分钟计数');
   includes(SPORT, '失误/死绳控制', '跳绳要求失误控制');
   includes(SPORT, '组数与每组次数', '力量类要求组数次数');
-  assert(!/bodyPart/.test(SPORT), '新版页面不再使用身体部位限制');
+  includes(SPORT, "mode: 'analysis'", '数据分析显式声明 analysis 模式');
+  includes(AI_CORE, "input?.mode === 'analysis'", '后端数据分析分支不校验训练部位');
+  includes(AI_CORE, '请提供有效的训练项目或目标关键词（1-60 字）', '旧兼容分支文案不再称训练部位');
+  assert(!/请提供有效的训练部位/.test(AI_CORE), '后端不再出现训练部位错误文案');
 });
 
 await test('③ 打卡动态字段与自动配速/汇总', () => {
@@ -76,6 +79,10 @@ await test('⑤ 手机端单列适配与页面结构', () => {
   includes(SPORT, '＋ 今日打卡', '顶部提供今日打卡入口');
   includes(SPORT, 'openSportDayDetail', '点击某天打开单日详情');
   includes(SPORT, 'analyzeSportData', 'AI 运动数据分析入口');
+  includes(CSS, '.sport-equipment-options {', '器械选项容器样式已定义');
+  includes(CSS, 'grid-template-columns: repeat(2, minmax(0, 1fr));', '器械选项两列网格');
+  includes(CSS, 'min-height: 38px', '器械选项紧凑高度');
+  includes(CSS, 'border-radius: 8px', '器械选项小圆角');
 });
 
 const failed = results.filter(item => !item.ok);
