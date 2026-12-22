@@ -27,6 +27,8 @@ const sportContent = document.getElementById('page-content');
 let sportCurrentPlan = null;
 let sportWeekAnchor = new Date();
 let sportAnalysisRange = 'week';
+/* 今日训练计划：一次只展开一条；默认全部折叠，刷新后不自动展开 */
+let sportExpandedPlanId = null;
 
 sportContent.innerHTML = `
   <div class="page-header">
@@ -511,9 +513,12 @@ function saveManualSportPlan(editId = '') {
   else plans.unshift({ ...plan, createdAt: new Date().toISOString() });
   saveSportPlans(plans);
   closeTopSportModal();
-  sportCurrentPlan = plan;
-  renderSportPlanResult(plan);
+  /* ✅ 手动创建/编辑后保持折叠：不写入预览区、不展开正文，只刷新摘要列表 */
+  clearSportPlanPreview();
+  sportExpandedPlanId = null;
   renderSportPlanList();
+  renderSportWeekBoard();
+  scrollToSportPlanCard();
   showToast(editId ? '计划已更新并同步。' : '手动计划已创建并同步。');
 }
 
@@ -544,11 +549,35 @@ function saveSportPlanToToday() {
   if (!sportCurrentPlan) { showToast('请先生成或创建训练计划。', 'error'); return; }
   const plan = { ...sportCurrentPlan, date: toSportDateKey(new Date()) };
   const plans = loadSportPlans();
-  plans.unshift({ ...plan, id: plan.id || sportUID('plan'), updatedAt: new Date().toISOString() });
+  const saved = { ...plan, id: plan.id || sportUID('plan'), updatedAt: new Date().toISOString() };
+  plans.unshift(saved);
   saveSportPlans(plans);
+  /* ✅ 保存后立即收起预览大段正文，列表保持折叠，页面明显变短 */
+  clearSportPlanPreview();
+  sportExpandedPlanId = null;
   renderSportPlanList();
   renderSportWeekBoard();
+  scrollToSportPlanCard();
   showToast(`已保存到 ${formatSportShortDate(plan.date)} 的训练计划。`);
+}
+
+/** 清空生成预览区与操作条，避免同一份计划既在列表又在下方完整展开 */
+function clearSportPlanPreview() {
+  const result = document.getElementById('sportResult');
+  const actions = document.getElementById('sportPlanActions');
+  const sourceTag = document.getElementById('sportPlanSourceTag');
+  if (result) result.innerHTML = '';
+  if (actions) { actions.hidden = true; actions.innerHTML = ''; }
+  if (sourceTag) sourceTag.textContent = '待生成';
+  sportCurrentPlan = null;
+}
+
+/** 保存后把页面定位到「今日训练计划」卡片，让用户看到刚存的摘要行 */
+function scrollToSportPlanCard() {
+  const card = document.getElementById('sportPlanList')?.closest('.card');
+  if (!card || typeof card.scrollIntoView !== 'function') return;
+  try { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  catch (error) { card.scrollIntoView(); }
 }
 
 function renderSportPlanList() {
@@ -560,30 +589,48 @@ function renderSportPlanList() {
     host.innerHTML = '<p class="sport-plan-empty">今天还没有保存的训练计划。</p>';
     return;
   }
-  host.innerHTML = plans.map(plan => `
-    <div class="sport-plan-item">
-      <div class="sport-plan-item-main">
-        <strong>${escapeSportHTML(plan.title || plan.target || '训练计划')}</strong>
-        <span class="sport-plan-item-meta">${escapeSportHTML(plan.goal || '未设目标')} · ${escapeSportHTML(SPORT_SOURCE_LABEL[plan.source] || '手动创建')}</span>
+  /* 🗂️ 摘要行 + 内联展开区：默认折叠，一次只展开一条 */
+  host.innerHTML = plans.map(plan => {
+    const expanded = plan.id === sportExpandedPlanId;
+    const title = plan.title || plan.target || '训练计划';
+    const sourceLabel = SPORT_SOURCE_LABEL[plan.source] || '手动创建';
+    return `
+    <div class="sport-plan-item${expanded ? ' is-expanded' : ''}">
+      <div class="sport-plan-item-main" role="button" tabindex="0"
+        aria-expanded="${expanded}" aria-label="${expanded ? '收起' : '查看'} ${escapeSportHTML(title)}"
+        onclick="toggleSportPlan('${plan.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleSportPlan('${plan.id}')}">
+        <strong>${escapeSportHTML(title)}</strong>
+        <span class="sport-plan-item-meta">${escapeSportHTML(plan.goal || '未设目标')} · ${escapeSportHTML(sourceLabel)}${plan.duration ? ` · ${escapeSportHTML(plan.duration)}` : ''}</span>
       </div>
       <div class="sport-plan-item-actions">
-        <button class="btn btn-ghost btn-sm" type="button" onclick="viewSportPlan('${plan.id}')">查看</button>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="toggleSportPlan('${plan.id}')">${expanded ? '收起' : '查看'}</button>
         <button class="btn btn-ghost btn-sm" type="button" onclick="openManualSportPlanModalById('${plan.id}')">编辑</button>
         <button class="btn btn-ghost btn-sm" type="button" onclick="copySportPlan('${plan.id}')">复制</button>
         <button class="btn btn-danger btn-sm" type="button" onclick="deleteSportPlan('${plan.id}')">删除</button>
       </div>
-    </div>`).join('');
+      ${expanded ? `
+      <div class="sport-plan-detail">
+        <div class="sport-plan-detail-head">
+          <strong>${escapeSportHTML(title)}</strong>
+          <span class="badge">${escapeSportHTML(sourceLabel)}</span>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="toggleSportPlan('${plan.id}')">收起</button>
+        </div>
+        <article class="markdown-body fitness-full-markdown">${renderSportMarkdown(plan.content || plan.markdown)}</article>
+      </div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+/** 点击标题/整行/查看：切换内联展开；一次只展开一条 */
+function toggleSportPlan(id) {
+  sportExpandedPlanId = sportExpandedPlanId === id ? null : id;
+  renderSportPlanList();
 }
 
 function findSportPlan(id) { return loadSportPlans().find(plan => plan.id === id) || null; }
 
-function viewSportPlan(id) {
-  const plan = findSportPlan(id);
-  if (!plan) return;
-  showModal(plan.title || '训练计划', `
-    <article class="markdown-body fitness-full-markdown">${renderSportMarkdown(plan.content || plan.markdown)}</article>`, `
-    <button class="btn btn-ghost" type="button" onclick="closeModal(this)">关闭</button>`);
-}
+/** 兼容旧调用：查看即切换展开（不再弹窗常驻大段正文） */
+function viewSportPlan(id) { toggleSportPlan(id); }
 
 function openManualSportPlanModalById(id) {
   const plan = findSportPlan(id);
@@ -598,6 +645,7 @@ function copySportPlan(id) {
 function deleteSportPlan(id) {
   if (!window.confirm('确定删除这条训练计划吗？')) return;
   saveSportPlans(loadSportPlans().filter(plan => plan.id !== id));
+  if (sportExpandedPlanId === id) sportExpandedPlanId = null;
   renderSportPlanList();
   showToast('训练计划已删除并同步。');
 }
@@ -1070,6 +1118,8 @@ renderSportNotice('填写上方需求并点击「生成今日训练计划」，�
 renderSavedSportAnalysis();
 Store.onReady(() => {
   migrateLegacyFitnessLogs();
+  /* 云端同步后若之前展开的计划已不存在，自动收起，避免展开区指向失效条目 */
+  if (sportExpandedPlanId && !findSportPlan(sportExpandedPlanId)) sportExpandedPlanId = null;
   renderSportPlanList();
   renderSportWeekBoard();
   renderSavedSportAnalysis();

@@ -85,6 +85,21 @@ await test('⑤ 手机端单列适配与页面结构', () => {
   includes(CSS, 'border-radius: 8px', '器械选项小圆角');
 });
 
+await test('⑥ 今日训练计划折叠/展开交互', () => {
+  includes(SPORT, 'let sportExpandedPlanId = null;', '默认折叠，一次只展开一条');
+  includes(SPORT, 'function clearSportPlanPreview()', '保存后清空生成预览');
+  includes(SPORT, 'function scrollToSportPlanCard()', '保存后滚动定位到计划卡片');
+  includes(SPORT, 'function toggleSportPlan(id)', '标题/查看切换内联展开');
+  includes(SPORT, 'sportExpandedPlanId = sportExpandedPlanId === id ? null : id;', '再次点击收起');
+  includes(SPORT, 'class="sport-plan-detail"', '展开区内联显示完整内容');
+  includes(SPORT, 'if (sportExpandedPlanId === id) sportExpandedPlanId = null;', '删除展开条目后关闭展开');
+  includes(CSS, '.sport-plan-detail {', '展开区样式存在');
+  includes(CSS, 'grid-column: 1 / -1;', '展开区跨整行显示');
+  const planResult = SPORT.match(/function saveSportPlanToToday\(\)[\s\S]*?\n\}/);
+  assert(planResult && /clearSportPlanPreview\(\)/.test(planResult[0])
+    && /sportExpandedPlanId = null/.test(planResult[0]), '保存成功后必须清空预览并保持折叠');
+});
+
 const failed = results.filter(item => !item.ok);
 console.log(`\n🏃 运动训练助手测试：${results.length - failed.length}/${results.length} 通过\n`);
 if (failed.length) process.exit(1);

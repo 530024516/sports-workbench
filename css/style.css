@@ -4256,19 +4256,34 @@ table.fitness-gradebook-table .fitness-gb-note {
 }
 
 .sport-plan-item {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg);
 }
 
-.sport-plan-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sport-plan-item.is-expanded { border-color: var(--primary); background: var(--primary-50); }
+.sport-plan-item-main {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  cursor: pointer;
+}
+.sport-plan-item-main:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
 .sport-plan-item-meta { font-size: 12px; color: var(--text-tertiary); }
-.sport-plan-item-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.sport-plan-item-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.sport-plan-detail {
+  grid-column: 1 / -1;
+  margin-top: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-dark);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+}
+.sport-plan-detail-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.sport-plan-detail-head strong { font-size: 14px; }
 .sport-week-nav { display: flex; align-items: center; gap: 4px; }
 
 .sport-board-stats {
@@ -4609,6 +4624,8 @@ table.fitness-gradebook-table .fitness-gb-note {
   body .fitness-week-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   body .sport-equipment-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   body .fitness-equipment-chip { min-height: 38px; padding: 8px 10px; font-size: 14px; }
-  body .sport-plan-item { flex-direction: column; align-items: stretch; gap: 8px; }
+  body .sport-plan-item { grid-template-columns: 1fr; gap: 8px; }
+  body .sport-plan-item-actions { justify-content: flex-start; }
+  body .sport-plan-detail { grid-column: 1; padding: 10px; }
   body .sport-day-record { flex-direction: column; align-items: stretch; }
 }

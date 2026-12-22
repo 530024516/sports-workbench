@@ -89,10 +89,57 @@ async function main() {
   assert(!aiPrompts.some(item => item.bodyPart), '不应再传 bodyPart 部位限制');
   console.log('  ✅ ② 跑步生成专项计划（含配速/距离，无部位限制）');
 
-  /* ③ 保存计划并一键转打卡 */
+  /* ③ 保存后自动折叠：预览清空、列表条目折叠、点击查看展开、再点折叠 */
   await page.click('#sportPlanActions button');
   await page.waitForFunction(() => document.querySelectorAll('#sportPlanList .sport-plan-item').length > 0);
-  console.log('  ✅ ③ 计划保存进入今日计划列表');
+  const afterSave = await page.evaluate(() => ({
+    preview: document.getElementById('sportResult')?.textContent.trim() || '',
+    actionsHidden: document.getElementById('sportPlanActions')?.hidden,
+    detailCount: document.querySelectorAll('#sportPlanList .sport-plan-detail').length,
+    itemCount: document.querySelectorAll('#sportPlanList .sport-plan-item').length,
+    meta: document.querySelector('#sportPlanList .sport-plan-item-meta')?.textContent || '',
+  }));
+  assert(afterSave.preview === '', '保存后生成预览大段内容应清空');
+  assert(afterSave.actionsHidden === true, '保存后操作条应隐藏');
+  assert(afterSave.detailCount === 0, '保存后列表应保持折叠，不展开正文');
+  assert(afterSave.itemCount === 1 && afterSave.meta.includes('AI 生成'), '应保留摘要条目与来源标签');
+  console.log('  ✅ ③ 保存后预览清空、列表折叠且保留摘要条目');
+
+  /* ③-b 点击条目查看展开、再点折叠；一次只展开一条 */
+  await page.evaluate(() => document.querySelector('#sportPlanList .sport-plan-item-main').click());
+  await page.waitForFunction(() => document.querySelectorAll('#sportPlanList .sport-plan-detail').length === 1);
+  const expanded = await page.evaluate(() => ({
+    text: document.querySelector('#sportPlanList .sport-plan-detail')?.textContent || '',
+    label: document.querySelector('#sportPlanList .sport-plan-item-actions .btn')?.textContent.trim(),
+  }));
+  assert(expanded.text.includes('热身') && expanded.text.includes('主训练'), '展开区应显示完整计划内容');
+  assert(expanded.label === '收起', '展开后按钮应变为收起');
+  await page.evaluate(() => document.querySelector('#sportPlanList .sport-plan-item-main').click());
+  await page.waitForFunction(() => document.querySelectorAll('#sportPlanList .sport-plan-detail').length === 0);
+  console.log('  ✅ ③-b 点击标题/查看可展开与折叠完整内容');
+
+  /* ③-c 刷新后列表保持折叠 */
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#sportPlanList .sport-plan-item');
+  const afterReload = await page.evaluate(() => document.querySelectorAll('#sportPlanList .sport-plan-detail').length);
+  assert(afterReload === 0, '刷新后计划列表应保持折叠');
+  console.log('  ✅ ③-c 刷新后列表默认折叠');
+
+  /* ③-d 一次只展开一条：新增第二条计划后切换查看，前一条自动收起 */
+  await page.evaluate(() => {
+    const plans = loadSportPlans();
+    plans.unshift({ id: 'plan-second', date: toSportDateKey(new Date()), title: '跳绳', goal: '150 次',
+      source: 'manual', content: '## 热身\n跳绳热身\n## 主训练\n跳绳 150 次', updatedAt: new Date().toISOString() });
+    saveSportPlans(plans);
+  });
+  await page.evaluate(() => toggleSportPlan('plan-second'));
+  await page.waitForFunction(() => document.querySelectorAll('#sportPlanList .sport-plan-detail').length === 1);
+  const singleExpand = await page.evaluate(() => ({
+    count: document.querySelectorAll('#sportPlanList .sport-plan-detail').length,
+    title: document.querySelector('.sport-plan-detail-head strong')?.textContent,
+  }));
+  assert(singleExpand.count === 1 && singleExpand.title === '跳绳', '一次只展开一条，切换后前一条应收起');
+  console.log('  ✅ ③-d 一次只展开一条，切换自动收起上一条');
 
   /* ④ 手动打卡：跑步 4km 25 分钟自动算配速 */
   await page.click('.page-header-actions button');
