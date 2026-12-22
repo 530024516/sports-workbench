@@ -16,7 +16,6 @@ const LEGACY_FITNESS_LOG_KEY = 'pe_fitness_weekly_log_v1';
 
 const SPORT_WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const SPORT_QUICK_TAGS = ['跑步', '跳绳', '引体向上', '俯卧撑', '篮球体能', '减脂', '居家徒手', '深蹲'];
-const SPORT_EQUIPMENT = ['无器械', '跳绳', '哑铃', '弹力带', '单杠', '瑜伽垫', '篮球'];
 const SPORT_LEVELS = ['入门', '进阶', '高阶'];
 const SPORT_INTENSITIES = ['轻松', '中等', '较高', '极限'];
 const SPORT_PRESET_SPORTS = ['跑步', '慢跑', '快走', '跳绳', '引体向上', '俯卧撑', '深蹲', '仰卧起坐', '篮球', '其他'];
@@ -75,15 +74,7 @@ sportContent.innerHTML = `
               </div>
             </div>
             <div class="form-group">
-              <label>场地 / 器械</label>
-              <div class="sport-equipment-options" id="sportEquipmentOptions" role="group" aria-label="场地器械">
-                ${SPORT_EQUIPMENT.map((item, index) => `
-                  <label class="fitness-equipment-chip${index === 0 ? ' is-checked' : ''}">
-                    <input type="checkbox" value="${escapeSportHTML(item)}" ${index === 0 ? 'checked' : ''}
-                      onchange="syncSportEquipmentChip(this)">
-                    <span>${escapeSportHTML(item)}</span>
-                  </label>`).join('')}
-              </div>
+              <label for="sportVenueOther">场地 / 器械（选填）</label>
               <input id="sportVenueOther" class="form-control" type="text" autocomplete="off"
                 placeholder="场地 / 其他器械（选填），如：操场、小区空地">
             </div>
@@ -176,11 +167,6 @@ function normalizeSportMarkdown(value) {
   return String(value || '')
     .replace(/^```(?:markdown|md)?\s*|\s*```$/gi, '')
     .trim();
-}
-
-function syncSportEquipmentChip(input) {
-  const chip = input.closest('.fitness-equipment-chip');
-  if (chip) chip.classList.toggle('is-checked', input.checked);
 }
 
 /* ---------- 日期工具 ---------- */
@@ -284,9 +270,7 @@ function getSportFormData() {
   const duration = String(document.getElementById('sportDuration')?.value || '').trim();
   const venue = String(document.getElementById('sportVenueOther')?.value || '').trim();
   const extra = String(document.getElementById('sportExtra')?.value || '').trim();
-  const equipment = Array.from(document.querySelectorAll('#sportEquipmentOptions input:checked'))
-    .map(input => input.value);
-  return { target, goal, level, duration, venue, extra, equipment };
+  return { target, goal, level, duration, venue, extra };
 }
 
 function appendSportTag(tag) {
@@ -306,10 +290,6 @@ function resetSportDemandForm() {
   });
   const level = document.getElementById('sportLevel');
   if (level) level.value = SPORT_LEVELS[0];
-  document.querySelectorAll('#sportEquipmentOptions input').forEach((input, index) => {
-    input.checked = index === 0;
-    syncSportEquipmentChip(input);
-  });
   sportCurrentPlan = null;
   const sourceTag = document.getElementById('sportPlanSourceTag');
   if (sourceTag) sourceTag.textContent = '待生成';
@@ -417,8 +397,7 @@ function buildSportPlanPrompt(form) {
     form.goal && `具体目标：${form.goal}。`,
     form.level && `当前水平：${form.level}。`,
     form.duration && `可用时长：${form.duration}。`,
-    form.venue && `场地：${form.venue}。`,
-    form.equipment.length && `可用器械：${form.equipment.join('、')}。`,
+    form.venue ? `场地 / 器械：${form.venue}。` : '场地 / 器械：无器械 / 不限场地。',
     form.extra && `补充要求：${form.extra}。`,
     '',
     '输出 Markdown，严格包含以下五部分：',
@@ -448,7 +427,7 @@ async function generateSportPlan() {
     sportCurrentPlan = {
       id: sportUID('plan'), date: toSportDateKey(new Date()),
       title: form.target, goal: form.goal, level: form.level,
-      duration: form.duration, venue: form.venue, equipment: form.equipment,
+      duration: form.duration, venue: form.venue,
       extra: form.extra, content: markdown, source: 'ai',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     };

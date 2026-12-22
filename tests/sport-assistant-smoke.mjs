@@ -79,10 +79,14 @@ await test('⑤ 手机端单列适配与页面结构', () => {
   includes(SPORT, '＋ 今日打卡', '顶部提供今日打卡入口');
   includes(SPORT, 'openSportDayDetail', '点击某天打开单日详情');
   includes(SPORT, 'analyzeSportData', 'AI 运动数据分析入口');
-  includes(CSS, '.sport-equipment-options {', '器械选项容器样式已定义');
-  includes(CSS, 'grid-template-columns: repeat(2, minmax(0, 1fr));', '器械选项两列网格');
-  includes(CSS, 'min-height: 38px', '器械选项紧凑高度');
-  includes(CSS, 'border-radius: 8px', '器械选项小圆角');
+  includes(SPORT, '<label for="sportVenueOther">场地 / 器械（选填）</label>', '手动输入框标签为场地 / 器械（选填）');
+  includes(SPORT, 'id="sportVenueOther"', '仅保留手动场地/器械输入框');
+  includes(SPORT, 'form.venue ? `场地 / 器械：${form.venue}。` : \'场地 / 器械：无器械 / 不限场地。\'',
+    '空值按无器械/不限场地处理，非空直接带上输入');
+  assert(!/SPORT_EQUIPMENT|sportEquipmentOptions|syncSportEquipmentChip|fitness-equipment-chip|sport-equipment-options/.test(SPORT),
+    '器械复选框常量、状态与事件已移除');
+  assert(!/fitness-equipment-options|fitness-equipment-chip|sport-equipment-options/.test(CSS),
+    '器械复选框样式已移除');
 });
 
 await test('⑥ 今日训练计划折叠/展开交互', () => {

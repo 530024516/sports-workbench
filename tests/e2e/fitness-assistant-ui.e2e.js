@@ -25,6 +25,9 @@ async function main() {
   await page.setViewport({ width: 1440, height: 900 });
   const aiPrompts = [];
   const dataPosts = [];
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  page.on('console', msg => { if (msg.type() === 'error') pageErrors.push(msg.text()); });
 
   await page.evaluateOnNewDocument(() => {
     localStorage.setItem('isAdmin', 'true');
@@ -69,16 +72,20 @@ async function main() {
     hasAnalysis: Boolean(document.querySelector('#sportAnalysisResult')),
     hasQuickEntry: Boolean(document.querySelector('.page-header-actions button')),
     days: document.querySelectorAll('#sportWeekGrid .fitness-day-card').length,
-    equipmentCols: getComputedStyle(document.querySelector('#sportEquipmentOptions')).gridTemplateColumns,
-    equipmentChipHeight: Math.round(document.querySelector('.fitness-equipment-chip').getBoundingClientRect().height),
+    checkboxCount: document.querySelectorAll('#sportDemandForm input[type="checkbox"]').length,
+    hasEquipmentGrid: Boolean(document.querySelector('#sportEquipmentOptions, .sport-equipment-options, .fitness-equipment-options')),
+    venueLabel: document.querySelector('label[for="sportVenueOther"]')?.textContent.trim() || '',
+    venueWidth: Math.round(document.querySelector('#sportVenueOther')?.getBoundingClientRect().width || 0),
+    venueParentWidth: Math.round(document.querySelector('#sportVenueOther')?.parentElement?.getBoundingClientRect().width || 0),
   }));
   assert(structure.hasDemand && structure.hasPlan && structure.hasBoard && structure.hasAnalysis,
     '缺少卡片结构');
   assert(structure.hasQuickEntry, '缺少顶部「今日打卡」入口');
   assert(structure.days === 7, '本周看板应有 7 天');
-  assert(structure.equipmentCols.split(' ').length === 2, `器械选项应两列，实际 ${structure.equipmentCols}`);
-  assert(structure.equipmentChipHeight <= 44, `器械选项应紧凑（≤44px），实际 ${structure.equipmentChipHeight}px`);
-  console.log('  ✅ ① 页面结构、7 天看板与器械两列紧凑布局');
+  assert(structure.checkboxCount === 0 && !structure.hasEquipmentGrid, '不再显示器械复选框或空容器');
+  assert(structure.venueLabel === '场地 / 器械（选填）', `标签应为场地 / 器械（选填），实际 ${structure.venueLabel}`);
+  assert(structure.venueWidth >= structure.venueParentWidth - 2, '场地/器械输入框应单独占一行、宽度 100%');
+  console.log('  ✅ ① 页面结构、7 天看板与仅手动场地/器械输入框');
 
   /* ② 输入「跑步」生成含配速/距离的专项计划 */
   await page.type('#sportTarget', '跑步');
@@ -89,8 +96,52 @@ async function main() {
   assert(!aiPrompts.some(item => item.bodyPart), '不应再传 bodyPart 部位限制');
   console.log('  ✅ ② 跑步生成专项计划（含配速/距离，无部位限制）');
 
+  /* ②-b 输入「操场，跳绳」生成计划：AI 上下文带上手动场地/器械条件 */
+  await page.evaluate(() => {
+    document.getElementById('sportTarget').value = '跳绳';
+    document.getElementById('sportVenueOther').value = '操场，跳绳';
+  });
+  await page.click('#sportGenerateBtn');
+  await page.waitForFunction(() => document.getElementById('sportPlanActions')?.hidden === false, { timeout: 10000 });
+  const venuePrompt = aiPrompts[aiPrompts.length - 1]?.prompt || '';
+  assert(venuePrompt.includes('场地 / 器械：操场，跳绳'), 'AI 上下文应带上手动场地/器械条件');
+  console.log('  ✅ ②-b 手动输入「操场，跳绳」进入 AI 上下文');
+
+  /* ②-c 空值按无器械/不限场地处理；重置清空所有输入且无控制台报错 */
+  await page.evaluate(() => { document.getElementById('sportVenueOther').value = ''; });
+  await page.click('#sportGenerateBtn');
+  await page.waitForFunction(() => document.getElementById('sportPlanActions')?.hidden === false, { timeout: 10000 });
+  const emptyVenuePrompt = aiPrompts[aiPrompts.length - 1]?.prompt || '';
+  assert(emptyVenuePrompt.includes('场地 / 器械：无器械 / 不限场地'), '空值应按无器械/不限场地处理');
+  await page.evaluate(() => {
+    document.getElementById('sportTarget').value = '跑步';
+    document.getElementById('sportGoal').value = '5km';
+    document.getElementById('sportDuration').value = '30 分钟';
+    document.getElementById('sportVenueOther').value = '操场，跳绳';
+    document.getElementById('sportExtra').value = '注意膝盖';
+    resetSportDemandForm();
+  });
+  const afterReset = await page.evaluate(() => ({
+    target: document.getElementById('sportTarget').value,
+    goal: document.getElementById('sportGoal').value,
+    level: document.getElementById('sportLevel').value,
+    duration: document.getElementById('sportDuration').value,
+    venue: document.getElementById('sportVenueOther').value,
+    extra: document.getElementById('sportExtra').value,
+  }));
+  assert(Object.values(afterReset).every(value => value === '' || value === '入门'),
+    '重置应清空关键词/目标/水平/时长/场地器械/补充要求');
+  assert(pageErrors.length === 0, `页面出现控制台错误：${pageErrors.join('; ')}`);
+  console.log('  ✅ ②-c 空值按无器械/不限场地生成，重置清空且无报错');
+
+  /* 重新生成一条待保存计划，供后续折叠验收使用 */
+  await page.evaluate(() => { document.getElementById('sportTarget').value = '跑步'; });
+  await page.click('#sportGenerateBtn');
+  await page.waitForFunction(() => document.querySelector('#sportResult')?.textContent.includes('配速/距离')
+    && document.getElementById('sportPlanActions')?.hidden === false, { timeout: 10000 });
+
   /* ③ 保存后自动折叠：预览清空、列表条目折叠、点击查看展开、再点折叠 */
-  await page.click('#sportPlanActions button');
+  await page.evaluate(() => document.querySelector('#sportPlanActions button').click());
   await page.waitForFunction(() => document.querySelectorAll('#sportPlanList .sport-plan-item').length > 0);
   const afterSave = await page.evaluate(() => ({
     preview: document.getElementById('sportResult')?.textContent.trim() || '',
@@ -390,7 +441,7 @@ async function main() {
   console.log('  ✅ ⑩ 无数据明确提示、不编造');
 
   await browser.close();
-  console.log('\n✅ 运动训练助手 E2E 17/17 通过\n');
+  console.log('\n✅ 运动训练助手 E2E 19/19 通过\n');
 }
 
 main().catch(error => { console.error(error); process.exit(1); });

@@ -2449,50 +2449,6 @@ select.form-control {
   color: var(--text-tertiary);
 }
 
-.fitness-equipment-options,
-.sport-equipment-options {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 12px;
-  margin-bottom: 10px;
-}
-
-.fitness-equipment-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  min-height: 38px;
-  padding: 8px 10px;
-  border: 1px solid var(--border-dark);
-  border-radius: 8px;
-  background: var(--bg-card);
-  font-size: 14px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  user-select: none;
-  transition: all 0.2s ease;
-  white-space: nowrap;
-}
-
-.fitness-equipment-chip:hover {
-  border-color: var(--primary-light);
-  color: var(--text-primary);
-}
-
-.fitness-equipment-chip.is-checked {
-  border-color: var(--primary);
-  background: var(--primary-50);
-  color: var(--primary-dark);
-  font-weight: 600;
-}
-
-.fitness-equipment-chip input {
-  margin: 0;
-  accent-color: var(--primary);
-  cursor: pointer;
-}
-
 .fitness-form-actions {
   display: flex;
   align-items: center;
@@ -4660,8 +4616,6 @@ table.fitness-gradebook-table .fitness-gb-note {
   body .sport-week-nav,
   body .sport-analysis-controls { flex-wrap: wrap; }
   body .fitness-week-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  body .sport-equipment-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  body .fitness-equipment-chip { min-height: 38px; padding: 8px 10px; font-size: 14px; }
   body .sport-plan-item,
   body .sport-analysis-item { grid-template-columns: 1fr; gap: 8px; }
   body .sport-plan-item-actions,
