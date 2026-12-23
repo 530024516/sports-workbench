@@ -958,6 +958,78 @@ await test('㊸ 校队/课表/教案本地空时同样不反推，采用云端�
   }
 });
 
+function kbFullSnapshot() {
+  return {
+    version: 1,
+    nodes: [{ id: 'n1', title: '节点1' }, { id: 'n2', title: '节点2' }],
+    cards: [{ id: 'c1', title: '卡片1' }],
+    checks: [],
+    manual: [
+      ...Array.from({ length: 6 }, (_, index) => ({
+        id: `M_RESULT_${index}`, type: '成果', title: `成果${index}`, category: '我的成果',
+      })),
+      { id: 'M_DOC', type: '文稿', title: '文稿', content: '正文', category: '课题教研' },
+      { id: 'M_PROC', type: '流程', title: '流程', steps: [{ title: '步骤1' }], category: '运动会/大课间方案与安全预案' },
+    ],
+    settings: {}, meta: { updatedAt: '2026-12-23' },
+  };
+}
+
+function kbTruncatedSnapshot(full) {
+  return { ...full, nodes: [], cards: [], meta: {}, manual: full.manual.slice(0, 6) };
+}
+
+await test('㊹ 知识库完整性画像：只拦整类/多条/卡片节点丢失，不误伤正常删 1 条', () => {
+  const full = kbFullSnapshot();
+  const truncated = kbTruncatedSnapshot(full);
+  const lessOneResult = { ...full, manual: [...full.manual.slice(0, 5), ...full.manual.slice(6)] };
+  const env = createStore();
+  assert(env.Store._kbIsTruncated(truncated, full), '6 条成果相对完整 8 条应判为截断');
+  assert(!env.Store._kbIsTruncated(full, truncated), '完整副本不应判为截断');
+  assert(!env.Store._kbIsTruncated(lessOneResult, full), '删 1 条成果（类型不变）不应被误判为截断');
+  assert(env.Store._kbIsTruncated({ ...full, manual: full.manual.slice(0, 7) }, full),
+    '删掉整类「流程」仍应判为截断并受保护');
+  equal(env.Store._kbProfile(full).types, 3, '完整副本含 3 种类型');
+  equal(env.Store._kbProfile(truncated).types, 1, '截断副本只剩 1 种类型');
+});
+
+await test('㊺ 云端知识库被截断为 6 条成果：保留本地完整副本并反推修复云端', async () => {
+  const full = kbFullSnapshot();
+  const truncated = kbTruncatedSnapshot(full);
+  const env = createStore({
+    seed: { [KB_KEY]: full },
+    cloud: () => ({ mode: 'supabase', partial: false, data: { [KB_KEY]: truncated } }),
+  });
+  await env.Store.start();
+  await env.pump();
+  const stored = env.Store.read(KB_KEY, null);
+  equal(stored?.manual?.length, 8, '不得用云端 6 条覆盖本地完整 8 条');
+  equal(stored?.cards?.length, 1, '本地卡片不被清空');
+  const posts = env.calls.filter(call => call.method === 'POST'
+    && call.body?.key === KB_KEY && call.body?.value?.manual?.length === 8);
+  assert(posts.length > 0, '应把本地完整副本反推回云端修复');
+  assert(env.logs.some(line => line.includes('云端 manual 被截断')), '应打印截断保护诊断');
+});
+
+await test('㊻ 本地截断时采用云端完整副本，并阻止后续 6 条写入覆盖云端', async () => {
+  const full = kbFullSnapshot();
+  const truncated = kbTruncatedSnapshot(full);
+  const env = createStore({
+    seed: { [KB_KEY]: truncated },
+    cloud: () => ({ mode: 'supabase', partial: false, data: { [KB_KEY]: full } }),
+  });
+  await env.Store.start();
+  await env.pump();
+  equal(env.Store.read(KB_KEY, null)?.manual?.length, 8, '云端更完整时以云端为准并更新本地');
+  env.Store.write(KB_KEY, truncated);
+  await env.pump();
+  equal(env.Store.read(KB_KEY, null)?.manual?.length, 8, '截断写入不得覆盖本地完整副本');
+  const posts = env.calls.filter(call => call.method === 'POST'
+    && call.body?.key === KB_KEY && call.body?.value?.manual?.length === 6);
+  equal(posts.length, 0, '截断写入不得 POST 覆盖云端完整数据');
+  assert(env.logs.some(line => line.includes('检测到截断数据')), '应打印截断写入拦截诊断');
+});
+
 const failed = results.filter(result => !result.ok);
 console.log(`\n${failed.length ? '❌' : '✅'} ${results.length - failed.length}/${results.length} 通过\n`);
 if (failed.length) process.exitCode = 1;

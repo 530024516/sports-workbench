@@ -322,6 +322,8 @@ const BOOT_GUARDED_KEYS = [
   'pe_sports_kb_v1', 'pe_team_training_v1', 'pe_schedule_v1', 'pe_lesson_plans',
   'pe_sport_plans_v1', 'pe_sport_checkins_v1', 'pe_sport_analysis_v1',
 ];
+/** 需要做「完整性闸门」的复合键：禁止被截断的 manual（丢文稿/流程）覆盖完整云端 */
+const KB_INTEGRITY_KEY = 'pe_sports_kb_v1';
 // 整体判定为"未连接"后的定时重连（有上限，不会无限重试）
 // ⚡ 线上（Vercel 冷启动慢）8 秒一发太密：拉长到 30 秒，并主要靠窗口 focus 事件驱动补一次。
 const MAX_RECONNECT = 3;
@@ -398,6 +400,8 @@ const Store = {
   clearedKeys: new Map(),
   /** 云端已确认有数据的键：本地空时禁止反推覆盖，只拉取 */
   _knownCloudHasData: new Set(),
+  /** 最近一次从云端读到的完整知识库快照，用于拦下「6 条成果覆盖 8 条」这类截断写 */
+  _lastCloudKB: null,
   // 清空云端失败后的后台补清定时器：key → timer
   _clearRetryTimers: new Map(),
   // 上一次同步的防污染报告：{ protected, refused, healed }，供 _logOverwrite 打印
@@ -1612,6 +1616,41 @@ const Store = {
     }
   },
 
+  /** 知识库快照完整性画像：manual 条数/类型分布 + cards/nodes/meta 是否齐全 */
+  _kbProfile(value) {
+    if (!this._isPlainObject(value)) {
+      return { manual: 0, types: 0, cards: 0, nodes: 0, hasMeta: false, score: 0 };
+    }
+    const manual = Array.isArray(value.manual) ? value.manual : [];
+    const types = new Set(manual.map(item => String(item?.type || '').trim()).filter(Boolean));
+    const cards = Array.isArray(value.cards) ? value.cards.length : 0;
+    const nodes = Array.isArray(value.nodes) ? value.nodes.length : 0;
+    const hasMeta = Boolean(value.meta && Object.keys(value.meta).length);
+    return {
+      manual: manual.length, types: types.size, cards, nodes, hasMeta,
+      score: manual.length * 10 + types.size * 25 + cards * 5 + nodes * 2 + (hasMeta ? 1 : 0),
+    };
+  },
+
+  /** candidate 相对 baseline 是否明显被截断（丢整类/多条/卡片/节点），而非用户正常删 1 条 */
+  _kbIsTruncated(candidate, baseline) {
+    const a = this._kbProfile(candidate);
+    const b = this._kbProfile(baseline);
+    if (b.score <= a.score) return false;
+    return b.types > a.types                       // 丢了整类（如文稿/流程）
+      || b.manual >= a.manual + 2                   // 少了 2 条及以上
+      || (b.cards > 0 && a.cards === 0)             // 卡片被清空
+      || (b.nodes > 0 && a.nodes === 0);            // 节点被清空
+  },
+
+  _kbGuardLog(scene, candidate, baseline) {
+    const a = this._kbProfile(candidate);
+    const b = this._kbProfile(baseline);
+    console.warn(`[Store] ⛔ ${KB_INTEGRITY_KEY} ${scene}：`
+      + `待写入 manual ${a.manual} 条（${a.types} 种类型，cards ${a.cards}，nodes ${a.nodes}，meta ${a.hasMeta ? '有' : '空'}）`
+      + ` vs 更完整副本 manual ${b.manual} 条（${b.types} 种类型，cards ${b.cards}，nodes ${b.nodes}，meta ${b.hasMeta ? '有' : '空'}）`);
+  },
+
   /**
    * 以云端为准更新缓存，返回发生变化的键
    * 冲突处理：云端优先；但该键只要还有「本地已改、云端未确认」的写入就保留本地值。
@@ -1821,6 +1860,20 @@ const Store = {
           this._pushBackToCloud(key, current);
           return;
         }
+      }
+      /* 🛡️ 知识库完整性闸门：云端 manual 若被截断（丢整类文稿/流程或卡片），
+         绝不用它覆盖本地更完整的副本，并把本地完整副本反推回云端修好它。 */
+      if (key === KB_INTEGRITY_KEY) {
+        const clearIntent = pending?.clear === true || clearPending;
+        if (!clearIntent && !this.isCleared(key) && !cloudEmpty
+          && this._kbIsTruncated(next, current)) {
+          this._kbGuardLog('云端 manual 被截断，拒绝覆盖本地完整副本', next, current);
+          report.refused.push(key);
+          this._lastCloudKB = next;
+          this._pushBackToCloud(key, current);
+          return;
+        }
+        this._lastCloudKB = next;
       }
       this._traceEmptyWrite(key, current, next, '_applyCloud()（云端覆盖）');
       this.cache.set(key, next);
@@ -3265,6 +3318,17 @@ const Store = {
       if (timer) { clearTimeout(timer); this._criticalTimers.delete(timer); }
       return false;
     }
+    /* 🛡️ 知识库完整性闸门：绝不用被截断的 6 条成果覆盖云端更完整的 8 条（含文稿/流程）。
+       只拦「整类/多条/卡片/节点丢失」的明显截断；用户正常删 1 条或显式清空不受影响。 */
+    if (key === KB_INTEGRITY_KEY && this._lastCloudKB
+      && !options.allowEmpty && !options.clearIntent
+      && this._kbIsTruncated(value, this._lastCloudKB)) {
+      this._kbGuardLog('检测到截断数据，拒绝覆盖云端完整副本', value, this._lastCloudKB);
+      this._clearUnconfirmed(key);
+      this.cache.set(key, this._lastCloudKB);
+      try { localStorage.setItem(key, JSON.stringify(this._lastCloudKB)); } catch (error) { /* 忽略 */ }
+      return false;
+    }
     // 写入同样带超时：网络挂起时不会一直 pending，失败会进入待写队列
     // snapshotAt：这份本地快照是什么时候生成的 —— 服务端据此判断"哪些行比我新"，
     // 两端同时在线时，另一台设备在我快照之后写进去的行一个都不会被删。
@@ -3299,6 +3363,7 @@ const Store = {
       headers: { 'Content-Type': 'application/json' },
       body,
     });
+    if (key === KB_INTEGRITY_KEY) this._lastCloudKB = value;
     return true;
   },
 

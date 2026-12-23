@@ -93,6 +93,16 @@ const SportsKB = {
   ],
   MANUAL_BASIC_TYPES: ['要点', '流程', '清单', '模板', '文稿'],
   MANUAL_SPECIAL_TYPES: ['记录', '计划/总结', '成果'],
+  /* 兼容英文/旧版 type 值；未命中的类型在 normalizeManual 中原样保留，绝不丢弃 */
+  MANUAL_TYPE_ALIASES: {
+    result: '成果', achievement: '成果', award: '成果',
+    document: '文稿', doc: '文稿', article: '文稿', draft: '文稿',
+    process: '流程', procedure: '流程', workflow: '流程', flow: '流程',
+    checklist: '清单', template: '模板',
+    note: '要点', notes: '要点', keyPoint: '要点', point: '要点',
+    record: '记录', log: '记录',
+    plan: '计划/总结', summary: '计划/总结',
+  },
   ACHIEVEMENT_CATEGORIES: ['荣誉称号', '教学比赛', '公开课', '论文著作', '课题项目',
     '指导学生', '培训进修', '校队成果', '运动会获奖', '优秀教练员', '训练比赛', '其他'],
   SPECIAL_MANUAL_CATEGORIES: ['我的成果', '计划总结', '学生谈心/训练谈话', '家校沟通记录'],
@@ -569,7 +579,10 @@ const SportsKB = {
 
   normalizeManual(item) {
     if (!item || typeof item !== 'object') return null;
-    const type = this.MANUAL_TYPES.some(t => t.id === item.type) ? item.type : '要点';
+    /* 类型白名单只做「英文/旧值 → 中文」归一化，未知类型原样保留，绝不丢条目或改写成要点 */
+    const rawType = String(item.type || '').trim();
+    const type = this.MANUAL_TYPE_ALIASES[rawType]
+      || (this.MANUAL_TYPES.some(entry => entry.id === rawType) ? rawType : (rawType || '要点'));
     const progress = Math.max(0, Math.min(100, Number(item.progress) || 0));
     const legacyLines = String(item.content || '').split(/\r?\n/).filter(line => line.trim())
       .map(line => String(line).replace(/^\s*[-*]\s*\[[x ]\]\s*/i, '').replace(/^\s*[-*]\s*/, '').replace(/^\s*\d+[.、)]\s*/, '').trim())
@@ -626,6 +639,15 @@ const SportsKB = {
     };
   },
 
+  /** 统计工作手册各类型数量，供读写诊断确认成果/文稿/流程等类型是否齐全 */
+  manualTypeCounts(list = this.state?.manual || []) {
+    return (Array.isArray(list) ? list : []).reduce((counts, item) => {
+      const type = String(item?.type || '未知');
+      counts[type] = (counts[type] || 0) + 1;
+      return counts;
+    }, {});
+  },
+
   load() {
     if (typeof Store === 'undefined' || !Store || typeof Store.read !== 'function') {
       if (!this.state) this.state = this.emptyState();
@@ -644,6 +666,12 @@ const SportsKB = {
         renderedCounts: {
           nodes: this.state.nodes.length, cards: this.state.cards.length,
           manual: this.state.manual.length,
+        },
+        manualTypes: this.manualTypeCounts(this.state.manual),
+        emptyFlags: {
+          nodesEmpty: this.state.nodes.length === 0,
+          cardsEmpty: this.state.cards.length === 0,
+          metaEmpty: !Object.keys(this.state.meta || {}).length,
         },
         clearedAt: this.state.meta?.clearedAt || 0,
         autoSeeded: false,
@@ -738,6 +766,14 @@ const SportsKB = {
       const chars = JSON.stringify(packed).length;
       const detail = `${this.state.nodes.length} 节点 / ${this.state.cards.length} 卡片 / `
         + `${this.state.checks.length} 抽查 / ${this.state.manual.length} 手册，JSON 约 ${chars} 字符`;
+      console.info(`[体育知识库] 保存 payload 明细：${detail}`, {
+        manualTypes: this.manualTypeCounts(packed.manual),
+        emptyFlags: {
+          nodesEmpty: !packed.nodes.length, cardsEmpty: !packed.cards.length,
+          metaEmpty: !Object.keys(packed.meta || {}).length,
+        },
+        fields: Object.keys(packed),
+      });
 
       if (options.critical && typeof Store.writeCritical === 'function') {
         /* 删除一律显式 allowEmpty：删空最后一条时不能被空数据保护拦下 */

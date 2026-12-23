@@ -919,6 +919,47 @@ await test('⑳ 工作手册全类型保留：6 成果 + 1 文稿 + 1 流程不�
   includes(KB_SOURCE, 'manualTypes: this.state.manual.reduce', '诊断输出含工作手册类型分布');
 });
 
+await test('㉑ 类型别名兼容与完整 payload：英文/未知类型不丢，nodes/cards/meta 完整写出', () => {
+  assert(SportsKB.MANUAL_TYPE_ALIASES.result === '成果'
+    && SportsKB.MANUAL_TYPE_ALIASES.achievement === '成果'
+    && SportsKB.MANUAL_TYPE_ALIASES.document === '文稿'
+    && SportsKB.MANUAL_TYPE_ALIASES.process === '流程', '英文类型别名映射齐全');
+  const item = SportsKB.normalizeManual({
+    id: 'M-DOC', title: 'AI 数字助教', type: 'document', content: '## 正文\n内容', category: '课题教研',
+  });
+  equal(item.type, '文稿', 'document 归一为文稿并保留正文');
+  const flow = SportsKB.normalizeManual({
+    id: 'M-PROC', title: '大课间流程', type: 'process',
+    steps: [{ title: '候场', desc: '整队' }], category: '运动会/大课间方案与安全预案',
+  });
+  equal(flow.type, '流程', 'process 归一为流程');
+  equal(flow.steps.length, 1, '流程 steps 数组完整保留');
+  const custom = SportsKB.normalizeManual({ id: 'M-CUSTOM', title: '自定义', type: '自定义类型' });
+  equal(custom.type, '自定义类型', '未知类型原样保留，不丢弃也不改写成要点');
+
+  const state = SportsKB.emptyState();
+  state.nodes = [{ id: 'N1', title: '节点' }];
+  state.cards = [{ id: 'C1', title: '卡片', nodeId: 'N1' }];
+  state.manual = [
+    SportsKB.normalizeManual({ id: 'M1', title: '成果', type: 'achievement', category: '我的成果' }),
+    item, flow, custom,
+  ];
+  state.meta = { updatedAt: '2026-12-23' };
+  SportsKB.state = state;
+  const packed = SportsKB.compact();
+  ['version', 'nodes', 'cards', 'checks', 'manual', 'settings', 'meta'].forEach(field => {
+    assert(Object.prototype.hasOwnProperty.call(packed, field), `payload 必须包含 ${field}`);
+  });
+  equal(packed.nodes.length, 1, 'nodes 完整');
+  equal(packed.cards.length, 1, 'cards 不为空');
+  equal(packed.manual.length, 4, 'manual 全部类型保留');
+  equal(packed.meta.updatedAt, '2026-12-23', 'meta 不丢失');
+  equal(SportsKB.manualTypeCounts(packed.manual)['成果'], 1, '类型分布统计含成果');
+  equal(SportsKB.manualTypeCounts(packed.manual)['文稿'], 1, '类型分布统计含文稿');
+  equal(SportsKB.manualTypeCounts(packed.manual)['流程'], 1, '类型分布统计含流程');
+  includes(KB_SOURCE, 'manualTypes: this.manualTypeCounts', 'load/save 诊断输出类型分布');
+});
+
 const failed = results.filter(item => !item.ok);
 console.log(`\n📊 体育知识库测试：${results.length - failed.length}/${results.length} 通过\n`);
 if (failed.length) process.exit(1);
