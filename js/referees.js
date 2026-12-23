@@ -318,11 +318,11 @@ function reloadRefereePage() {
   if (migrated) migrateLegacyReferees(dict);
 }
 
-/** 把旧格式的裁判员数据升级成新格式并落盘（只改 referees 一个字段） */
+/** 把旧格式的裁判员数据升级成新格式（仅内存，不写回 Store/云端；用户保存时才落盘） */
 async function migrateLegacyReferees(dict) {
   try {
     const latest = readMeetData();
-    await Store.write(MEET_STORAGE_KEY, { ...latest, referees: dict });
+    Store.patchMemory(MEET_STORAGE_KEY, { ...latest, referees: dict });
   } catch (error) {
     console.warn('裁判员数据格式升级失败（不影响使用，保存时会一起升级）', error);
   }

@@ -2365,12 +2365,8 @@ function initializeSchedulePage() {
       currentSchedule = [];
       bumpScheduleRenderToken();
       meetData = { ...freshMeetData(), schedule: null };   // 只作废赛程，报名数据原样保留
-      try {
-        Store.write(MEET_STORAGE_KEY, meetData);
-        showScheduleError('检测到旧版未按年级隔离的赛程，已作废。请重新生成赛程，确保年级和性别分组正确。');
-      } catch (error) {
-        showScheduleError(`旧版赛程已在当前页面作废，但无法更新本地存储：${error.message}`);
-      }
+      Store.patchMemory(MEET_STORAGE_KEY, meetData);
+      showScheduleError('检测到旧版未按年级隔离的赛程，已作废（仅内存，未写回云端）。请重新生成赛程，确保年级和性别分组正确。');
     } else {
       currentSchedule = savedSchedule.entries;
       bumpScheduleRenderToken();

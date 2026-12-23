@@ -442,9 +442,14 @@ await test('⑯ 一键清空体测数据（clearIntent）→ 体测表整表清�
   equal(rowsOf('fitness_records').size, 0, '体测表必须被清空');
   equal(rowsOf('attendance').size, 1, '考勤记录不能被清空');
   equal(rowsOf('lesson_plans').size, 1, '教案不能被清空');
-  assert(!calls.some(call => call.type === 'upsert' && call.table !== 'fitness_records'),
-    '清空时不该往其它表写任何东西');
+  assert(!calls.some(call => call.type === 'upsert' && call.table !== 'fitness_records'
+    && !(call.table === 'app_settings' && call.payload?.some?.(row => row.id === 'pe_store_meta_v1'))),
+    '清空时不该往其它业务表写任何东西（版本元数据墓碑除外）');
   assert(!calls.some(call => call.type === 'insert'), '清空时一律不许 insert');
+  const metaRow = calls.find(call => call.type === 'upsert' && call.table === 'app_settings'
+    && call.payload?.some?.(row => row.id === 'pe_store_meta_v1'))?.payload
+    ?.find(row => row.id === 'pe_store_meta_v1');
+  assert(metaRow?.data?.pe_fitness_records?.clearedAt > 0, '清空必须写 clearedAt 墓碑，防止旧快照复活');
 });
 
 await test('⑰ 大单元空壳：13 个字段 + 自带文字的默认量规也必须判为空', async () => {

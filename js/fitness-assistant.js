@@ -258,7 +258,8 @@ function migrateLegacyFitnessLogs() {
         migrated: true,
       });
     });
-    if (plans.length) saveSportPlans(plans);
+    /* 旧格式迁移结果只作用于内存，不写回 Store / 云端；用户实际编辑保存时才写（需求 2.3） */
+    if (plans.length) Store.patchMemory(SPORT_PLANS_KEY, { version: 1, plans, updatedAt: Date.now() });
   }
   try { localStorage.setItem('pe_sport_legacy_migrated_v1', '1'); } catch (error) { /* 忽略 */ }
 }

@@ -201,54 +201,49 @@ const DB = {
   // ===== 初始化 =====
   init() {
     // 不再自动生成任何示例数据：库里有什么就显示什么，没有就是空
-    // 数据就绪后再做结构迁移（迁移结果会写回 Supabase）
+    // 旧格式兼容 / 归一化结果只作用于内存，绝不自动写回 Store / 云端（需求 2.3）
     Store.onReady(() => {
       this._migrateSchedule();
       this._migrateTodos();
       this._migrateLessonResources();
-      // 体测记录去学生化：补 gender、换成哈希 studentId（幂等，只在第一次真正写入）
       this.migrateFitnessRecords();
     });
   },
 
   _migrateLessonResources() {
     const plans = this.getLessonPlans();
-    let plansChanged = false;
     plans.forEach(plan => {
-      if (!plan.objectiveKnowledge) { plan.objectiveKnowledge = ''; plansChanged = true; }
-      if (!plan.objectiveSkill) { plan.objectiveSkill = plan.objectives || ''; plansChanged = true; }
-      if (!plan.objectiveAttitude) { plan.objectiveAttitude = ''; plansChanged = true; }
+      if (!plan.objectiveKnowledge) plan.objectiveKnowledge = '';
+      if (!plan.objectiveSkill) plan.objectiveSkill = plan.objectives || '';
+      if (!plan.objectiveAttitude) plan.objectiveAttitude = '';
       if (!Array.isArray(plan.processSteps)) {
         const duration = Number(String(plan.duration || '').match(/\d+/)?.[0]) || 40;
         plan.processSteps = plan.process ? [{ stage: '教学过程', minutes: duration, content: plan.process }] : [];
-        plansChanged = true;
       }
-      if (typeof plan.isFavorite !== 'boolean') { plan.isFavorite = false; plansChanged = true; }
+      if (typeof plan.isFavorite !== 'boolean') plan.isFavorite = false;
     });
-    if (plansChanged) this.saveLessonPlans(plans);
+    Store.patchMemory(this.KEYS.LESSON_PLANS, plans);
 
     const resources = this.getResources();
-    let resourcesChanged = false;
     resources.forEach(resource => {
       if (!resource.resourceType) {
         resource.resourceType = resource.type === '视频' ? '视频链接'
           : ['图片', '图文'].includes(resource.type) ? '图文'
             : resource.type === '文档' ? '课件文件' : '图文';
-        resourcesChanged = true;
       }
-      if (!Array.isArray(resource.tags)) { resource.tags = []; resourcesChanged = true; }
+      if (!Array.isArray(resource.tags)) resource.tags = [];
     });
-    if (resourcesChanged) this.set(this.KEYS.RESOURCES, resources);
+    Store.patchMemory(this.KEYS.RESOURCES, resources);
   },
 
-  // 旧课表数据迁移：数组 / 嵌套对象 / 无周次前缀 -> 统一的「周次::星期::节次」对象
+  // 旧课表数据迁移：数组 / 嵌套对象 / 无周次前缀 -> 统一的「周次::星期::节次」对象（仅内存）
   _migrateSchedule() {
     try {
       const raw = Store.read(this.KEYS.SCHEDULE, {});
       const normalized = normalizeScheduleData(raw);
       if (JSON.stringify(raw) !== JSON.stringify(normalized)) {
-        this.saveSchedule(normalized);
-        console.info('[Data] 课表旧格式已兼容转换并写回 Store');
+        Store.patchMemory(this.KEYS.SCHEDULE, normalized);
+        console.info('[Data] 课表旧格式已兼容转换（仅内存，不写回 Store/云端）');
       }
     } catch (error) {
       console.warn('[Data] 课表格式迁移失败，保留原数据：', error);
@@ -429,7 +424,7 @@ const DB = {
       };
     });
 
-    if (changed) this.saveFitnessRecords(next);
+    if (changed) Store.patchMemory(this.KEYS.FITNESS_RECORDS, next);
     return { changed, updated: next.length };
   },
 
@@ -528,14 +523,10 @@ const DB = {
 
   _migrateTodos() {
     const list = this.getTodos();
-    let changed = false;
     list.forEach(todo => {
-      if (!['high', 'medium', 'low'].includes(todo.priority)) {
-        todo.priority = 'medium';
-        changed = true;
-      }
+      if (!['high', 'medium', 'low'].includes(todo.priority)) todo.priority = 'medium';
     });
-    if (changed) this.saveTodos(list);
+    Store.patchMemory(this.KEYS.TODOS, list);
   },
 
   addTodo(text, priority = 'medium') {

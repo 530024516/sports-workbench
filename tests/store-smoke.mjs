@@ -239,7 +239,7 @@ await test('② 报名页冷启动：连 read() 之前都没 load 过的场景�
   equal(env.athletesIn(env.Store.read(MEET_KEY, null)), ATHLETE_COUNT, 'read() 之前未 start 也应命中备份');
 });
 
-await test('③ 云端返回 0 条 + 本地有 216 条 → 拒绝覆盖并把本地数据反推回云端', async () => {
+await test('③ 云端返回 0 条 + 本地有 216 条 → 保住本地且登记手动上传，绝不自动反推', async () => {
   const env = createStore({
     seed: { [MEET_KEY]: makeMeetData() },
     cloud: () => ({ mode: 'supabase', data: { [MEET_KEY]: EMPTY_MEET } }),
@@ -247,11 +247,12 @@ await test('③ 云端返回 0 条 + 本地有 216 条 → 拒绝覆盖并把本
   await env.Store.start();
   await env.pump();
   equal(env.athletesIn(env.Store.read(MEET_KEY, null)), ATHLETE_COUNT, '本地 216 条不能被云端 0 条覆盖');
+  assert(env.Store.getManualUploadCandidates().includes(MEET_KEY), '应登记为手动「上传本地」候选');
   const repairs = env.postsToCloud().filter(call => env.athletesIn(call.body?.value) === ATHLETE_COUNT);
-  assert(repairs.length > 0, '应立刻调用 _pushBackToCloud() 把 216 条推回云端');
+  equal(repairs.length, 0, '禁止自动反推云端；只有用户手动上传才推');
 });
 
-await test('④ 云端返回 0 条 + 本地也是 0 条 → 从备份拉起并反推云端（不再打印"本次无差异"）', async () => {
+await test('④ 云端返回 0 条 + 本地也是 0 条 → 从备份拉起保住本地，不自动反推云端（不再打印"本次无差异"）', async () => {
   const env = createStore({
     seed: { [MEET_KEY]: EMPTY_MEET, [BACKUP_KEY]: { savedAt: Date.now(), key: MEET_KEY, count: ATHLETE_COUNT, data: makeMeetData() } },
     cloud: () => ({ mode: 'supabase', data: { [MEET_KEY]: EMPTY_MEET } }),
@@ -260,8 +261,8 @@ await test('④ 云端返回 0 条 + 本地也是 0 条 → 从备份拉起并�
   await env.pump();
   equal(env.athletesIn(env.Store.read(MEET_KEY, null)), ATHLETE_COUNT, '本地+云端都是空时必须由备份救回来');
   equal(env.athletesIn(env.meetFromStorage()), ATHLETE_COUNT, '恢复后要写回 localStorage');
-  assert(env.postsToCloud().some(call => env.athletesIn(call.body?.value) === ATHLETE_COUNT),
-    '恢复后必须把 216 条反推回云端，修好被污染的表');
+  equal(env.postsToCloud().some(call => env.athletesIn(call.body?.value) === ATHLETE_COUNT), false,
+    '禁止自动反推云端，只有用户手动上传才推');
   assert(!env.logs.some(line => line.includes('本次无差异')), '不能出现「本次无差异」的假成功日志');
 });
 
@@ -450,7 +451,7 @@ await test('⑮ 云端接口 5xx：本地体测数据必须原样保留，一个
   equal(JSON.parse(env.storage.getItem(FITNESS_KEY)).length, 3, 'localStorage 镜像也不能被洗掉');
 });
 
-await test('⑯ 云端返回空数组 + 本地有体测数据 → 拒绝覆盖，并把本地这份反推回云端', async () => {
+await test('⑯ 云端返回空数组 + 本地有体测数据 → 拒绝覆盖，登记手动上传不自动反推', async () => {
   const env = createStore({
     seed: { [FITNESS_KEY]: FITNESS_ROWS },
     cloud: () => ({ mode: 'supabase', data: { [FITNESS_KEY]: [] } }),
@@ -459,8 +460,9 @@ await test('⑯ 云端返回空数组 + 本地有体测数据 → 拒绝覆盖�
   await env.pump();
   equal(env.Store.read(FITNESS_KEY, []).length, 3, '云端空数组不许覆盖本地体测数据');
   equal(JSON.parse(env.storage.getItem(FITNESS_KEY)).length, 3, 'localStorage 镜像也要保住');
-  assert(env.calls.some(call => call.method === 'POST' && call.body?.key === FITNESS_KEY
-    && call.body.value?.length === 3), '必须把本地这份反推回云端，把被洗空的表修回来');
+  assert(env.Store.getManualUploadCandidates().includes(FITNESS_KEY), '应登记为手动上传候选');
+  const posts = env.calls.filter(call => call.method === 'POST' && call.body?.key === FITNESS_KEY);
+  equal(posts.length, 0, '禁止自动反推云端');
 });
 
 await test('⑰ 连续写云端失败 3 次 → 熔断：停止重试 + 红色错误，数据仍在本机', async () => {
@@ -929,7 +931,7 @@ await test('㊶ clearedAt 超过 10 分钟自动失效，新鲜标记仍有效',
   equal(env.Store.isCleared(KB_KEY), fresh, '10 分钟内的清空标记仍应有效');
 });
 
-await test('㊷ 本地有数据、云端空 → 非知识库键仍补推；知识库禁止启动自动补推', async () => {
+await test('㊷ 本地有数据、云端空 → 全站统一禁止启动自动补推，登记手动上传候选', async () => {
   const localNodes = [{ id: 'n-local', title: '本地成果' }];
   const env = createStore({
     seed: {
@@ -941,10 +943,11 @@ await test('㊷ 本地有数据、云端空 → 非知识库键仍补推；知�
   await env.Store.start();
   await env.pump();
   const lessonPosts = env.calls.filter(call => call.method === 'POST'
-    && call.body?.key === 'pe_lesson_plans' && call.body?.value?.items?.length > 0);
-  assert(lessonPosts.length > 0, '非知识库键本地有数据、云端为空时仍应正常补推');
+    && call.body?.key === 'pe_lesson_plans');
+  equal(lessonPosts.length, 0, '非知识库键也禁止启动自动补推，避免旧缓存反向覆盖云端');
   const kbPosts = env.calls.filter(call => call.method === 'POST' && call.body?.key === KB_KEY);
   equal(kbPosts.length, 0, '知识库禁止启动自动补推，避免旧浏览器覆盖云端');
+  assert(env.Store.getManualUploadCandidates().length > 0, '应登记手动上传候选供用户确认');
 });
 
 await test('㊸ 校队/课表/教案本地空时同样不反推，采用云端数据', async () => {
@@ -1061,24 +1064,31 @@ await test('㊽ 后端 writeData 版本仲裁：旧 rev 拒绝 skipped:stale，�
   const { createRequire } = await import('node:module');
   const req = createRequire(import.meta.url);
   const supabase = req(path.join(ROOT, 'lib/supabase.js'));
-  let stored = {
+  const rows = new Map();
+  rows.set(KB_KEY, {
     id: KB_KEY,
     data: { manual: Array.from({ length: 8 }, (_, i) => ({ id: `M${i}`, type: '成果' })),
       meta: { rev: 3, updatedAt: '2026-12-23T10:00:00.000Z' } },
-  };
+  });
   const client = {
     from: () => ({
-      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: stored, error: null }) }) }),
-      upsert: async rows => { stored = rows[0]; return { error: null }; },
+      select: () => ({
+        eq: (_col, id) => ({ maybeSingle: async () => ({ data: rows.get(id) || null, error: null }) }),
+      }),
+      upsert: async incoming => {
+        incoming.forEach(row => rows.set(row.id, row));
+        return { error: null };
+      },
     }),
   };
+  const stored = () => rows.get(KB_KEY);
   const stale = await supabase.writeData(KB_KEY, {
     manual: Array.from({ length: 6 }, (_, i) => ({ id: `M${i}`, type: '成果' })),
     meta: { rev: 1, updatedAt: '2026-12-22T10:00:00.000Z' },
   }, { client });
   equal(stale.skipped, true, '旧 rev 写入应返回 skipped');
   equal(stale.reason, 'stale', '拒绝原因为 stale');
-  equal(stored.data.meta.rev, 3, '云端完整 8 条未被旧写覆盖');
+  equal(stored().data.meta.rev, 3, '云端完整 8 条未被旧写覆盖');
 
   const fresh = await supabase.writeData(KB_KEY, {
     manual: Array.from({ length: 9 }, (_, i) => ({ id: `M${i}`, type: '成果' })),
@@ -1086,10 +1096,10 @@ await test('㊽ 后端 writeData 版本仲裁：旧 rev 拒绝 skipped:stale，�
   }, { client });
   equal(fresh.skipped, undefined, '新 rev 写入应放行');
   equal(fresh.rev, 4, '写入成功返回新 rev');
-  equal(stored.data.meta.rev, 4, '云端更新到新版本');
+  equal(rows.get('pe_store_meta_v1')?.data?.[KB_KEY]?.rev, 4, '云端版本元数据更新到新版本');
 
   /* 旧浏览器本地 rev=0 编辑后撞成 rev=1，虽与云端 rev 相同，但设备不同且内容被截断 → 仍须拒绝 */
-  stored = {
+  rows.set(KB_KEY, {
     id: KB_KEY,
     data: {
       manual: [
@@ -1099,7 +1109,11 @@ await test('㊽ 后端 writeData 版本仲裁：旧 rev 拒绝 skipped:stale，�
       cards: [{ id: 'c1' }], nodes: [{ id: 'n1' }],
       meta: { rev: 1, updatedAt: '2026-12-23T05:03:32.853Z', deviceId: 'restore' },
     },
-  };
+  });
+  rows.set('pe_store_meta_v1', {
+    id: 'pe_store_meta_v1',
+    data: { [KB_KEY]: { rev: 1, updatedAt: '2026-12-23T05:03:32.853Z', deviceId: 'restore' } },
+  });
   const collision = await supabase.writeData(KB_KEY, {
     manual: Array.from({ length: 6 }, (_, i) => ({ id: `M${i}`, type: '成果' })),
     cards: [], nodes: [],
@@ -1107,8 +1121,79 @@ await test('㊽ 后端 writeData 版本仲裁：旧 rev 拒绝 skipped:stale，�
   }, { client });
   equal(collision.skipped, true, '旧浏览器 rev=0 编辑撞成同 rev=1 也应拒绝');
   equal(collision.reason, 'stale', '同版本截断覆盖拒绝原因为 stale');
-  equal(stored.data.manual.length, 8, '云端 8 条未被同 rev 旧写覆盖');
+  equal(stored().data.manual.length, 8, '云端 8 条未被同 rev 旧写覆盖');
   assert(supabase.CORE_READ_KEYS.includes(KB_KEY), '知识库必须在核心同步阶段就拿到云端版本');
+});
+
+await test('㊾ 跨设备覆盖事故：设备 A 改 28 节并删 1 条，设备 B 旧缓存 14 节不得反推且被删不得复活', async () => {
+  const { createRequire } = await import('node:module');
+  const req = createRequire(import.meta.url);
+  const supabase = req(path.join(ROOT, 'lib/supabase.js'));
+  const BUILD_28 = Array.from({ length: 28 }, (_, i) => ({ key: `s${i}`, title: `课 ${i}` }));
+  const BUILD_14 = BUILD_28.slice(0, 14);
+  const TODOS_A = [{ id: 't1', text: '保留' }, { id: 't2', text: '将被删' }];
+  const TODOS_B = [{ id: 't1', text: '保留' }, { id: 't2', text: '将被删' }, { id: 't3', text: '旧缓存待办' }];
+
+  // 共享云端：meta 行 + 业务行（模拟设备 A 保存后的云端状态，rev=2）
+  const cloudRows = new Map();
+  cloudRows.set('pe_store_meta_v1', { id: 'pe_store_meta_v1', data: {
+    pe_schedule_v1: { rev: 2, updatedAt: '2026-12-23T10:00:00.000Z', deviceId: 'dev-office', deletedIds: ['t3'], clearedAt: 0 },
+    pe_todos_v1: { rev: 2, updatedAt: '2026-12-23T10:00:00.000Z', deviceId: 'dev-office', deletedIds: ['t3'], clearedAt: 0 },
+  } });
+  cloudRows.set('pe_schedule_v1', { id: 'pe_schedule_v1', data: BUILD_28 });
+  cloudRows.set('pe_todos_v1', { id: 'pe_todos_v1', data: TODOS_A });
+  const client = {
+    from: () => ({
+      select: () => ({ eq: (_col, id) => ({ maybeSingle: async () => ({ data: cloudRows.get(id) || null, error: null }) }) }),
+      upsert: async incoming => { incoming.forEach(row => cloudRows.set(row.id, row)); return { error: null }; },
+    }),
+  };
+
+  /* ① 设备 B 旧缓存 14 节 + 旧待办（含已删 t3），版本 rev=1 < 云端 rev=2，尝试自动推送 */
+  const staleWrite = await supabase.writeData('pe_schedule_v1', BUILD_14, {
+    client, meta: { rev: 1, updatedAt: '2026-12-23T09:00:00.000Z', deviceId: 'dev-home' },
+  });
+  equal(staleWrite.skipped, true, '后端拒绝设备 B 旧 14 节覆盖云端 28 节');
+  equal(staleWrite.reason, 'stale', '拒绝原因为 stale');
+  equal(cloudRows.get('pe_schedule_v1').data.length, 28, '云端 28 节保持不变');
+  const staleTodo = await supabase.writeData('pe_todos_v1', TODOS_B, {
+    client, meta: { rev: 1, updatedAt: '2026-12-23T09:00:00.000Z', deviceId: 'dev-home' },
+  });
+  equal(staleTodo.skipped, true, '后端拒绝设备 B 旧待办把已删 t3 推回云端');
+  equal(cloudRows.get('pe_todos_v1').data.length, 2, '云端已删待办不复活');
+
+  /* ② 设备 B 打开：先 GET 云端，版本仲裁采用云端 28 节 / 2 待办，零 POST 反推 */
+  const env = createStore({
+    seed: {
+      pe_schedule_v1: BUILD_14,
+      pe_todos_v1: TODOS_B,
+      'pe_store_meta_v1': {
+        pe_schedule_v1: { rev: 1, updatedAt: '2026-12-23T09:00:00.000Z', deviceId: 'dev-home' },
+        pe_todos_v1: { rev: 1, updatedAt: '2026-12-23T09:00:00.000Z', deviceId: 'dev-home' },
+      },
+    },
+    cloud: () => ({
+      mode: 'supabase', partial: false,
+      data: { pe_schedule_v1: BUILD_28, pe_todos_v1: TODOS_A },
+      meta: cloudRows.get('pe_store_meta_v1').data,
+    }),
+  });
+  await env.Store.start();
+  await env.pump();
+  equal(env.Store.read('pe_schedule_v1', []).length, 28, '设备 B 拉取云端 28 节覆盖本地 14 节');
+  equal(env.Store.read('pe_todos_v1', []).length, 2, '设备 B 拉取云端 2 条待办，已删 t3 不复活');
+  const posts = env.calls.filter(call => call.method === 'POST'
+    && ['pe_schedule_v1', 'pe_todos_v1'].includes(call.body?.key));
+  equal(posts.length, 0, '设备 B 零自动 POST 反推云端');
+  assert(env.logs.some(line => line.includes('版本仲裁')), '打印了版本仲裁日志');
+
+  /* ③ 设备 B 真正编辑一条并保存 → rev 递增后才允许推送 */
+  env.Store.write('pe_schedule_v1', BUILD_28.map((item, i) => i === 0 ? { ...item, title: '家里改' } : item));
+  await env.pump();
+  const pushed = env.calls.filter(call => call.method === 'POST'
+    && call.body?.key === 'pe_schedule_v1' && call.body?.value?.length === 28);
+  assert(pushed.length > 0, '设备 B 编辑后允许推送 28 节');
+  assert(pushed.some(call => call.body?.meta?.rev > 2), '推送携带递增后的新 rev');
 });
 
 const failed = results.filter(result => !result.ok);

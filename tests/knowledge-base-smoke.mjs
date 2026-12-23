@@ -983,10 +983,9 @@ await test('㉒ 版本元数据：仅用户编辑递增 rev/updatedAt，load/nor
     '用户编辑保存更新 updatedAt');
   assert(SportsKB.state.meta.deviceId, '写入 deviceId');
   equal(memory[SportsKB.STORAGE_KEY].meta.rev, 6, '完整 payload 写入 Store 含新 rev');
-  assert(SUPABASE_SOURCE.includes("key === 'pe_sports_kb_v1' && !clearIntent && !options.force"),
-    '后端写前版本仲裁存在');
-  assert(SUPABASE_SOURCE.includes("skipped: true, reason: 'stale'"), '后端拒绝旧写返回 skipped:stale');
-  assert(STORE_SOURCE.includes('_kbArbitrate('), '前端版本仲裁存在');
+  assert(SUPABASE_SOURCE.includes('function versionStale('), '后端全站统一写前版本仲裁存在');
+  assert(SUPABASE_SOURCE.includes("reason: 'stale'"), '后端拒绝旧写返回 skipped:stale');
+  assert(STORE_SOURCE.includes('_versionArbitrate('), '前端全站统一版本仲裁存在');
 });
 
 const failed = results.filter(item => !item.ok);

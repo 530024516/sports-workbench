@@ -79,6 +79,7 @@ function createEnv(storeData = {}, files = ['js/data.js']) {
     Store: {
       read: (key, fallback = []) => (key in storeData ? storeData[key] : fallback),
       write: (key, value) => { storeData[key] = value; },
+      patchMemory: (key, value) => { storeData[key] = value; },
       onReady: cb => { readyCallbacks.push(cb); },
     },
     showToast: () => {},
