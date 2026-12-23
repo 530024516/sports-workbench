@@ -401,7 +401,8 @@ const Store = {
   /** 云端已确认有数据的键：本地空时禁止反推覆盖，只拉取 */
   _knownCloudHasData: new Set(),
   /** 最近一次从云端读到的完整知识库快照，用于拦下「6 条成果覆盖 8 条」这类截断写 */
-  _lastCloudKB: null,
+  // undefined = 云端知识库版本尚未读到；null = 云端已确认无数据
+  _lastCloudKB: undefined,
   // 清空云端失败后的后台补清定时器：key → timer
   _clearRetryTimers: new Map(),
   // 上一次同步的防污染报告：{ protected, refused, healed }，供 _logOverwrite 打印
@@ -1646,9 +1647,55 @@ const Store = {
   _kbGuardLog(scene, candidate, baseline) {
     const a = this._kbProfile(candidate);
     const b = this._kbProfile(baseline);
+    const am = this._kbMetaOf(candidate);
+    const bm = this._kbMetaOf(baseline);
     console.warn(`[Store] ⛔ ${KB_INTEGRITY_KEY} ${scene}：`
-      + `待写入 manual ${a.manual} 条（${a.types} 种类型，cards ${a.cards}，nodes ${a.nodes}，meta ${a.hasMeta ? '有' : '空'}）`
-      + ` vs 更完整副本 manual ${b.manual} 条（${b.types} 种类型，cards ${b.cards}，nodes ${b.nodes}，meta ${b.hasMeta ? '有' : '空'}）`);
+      + `待写入 manual ${a.manual} 条（${a.types} 种类型，cards ${a.cards}，nodes ${a.nodes}，rev=${am.rev}，updatedAt=${am.updatedMs || '无'}）`
+      + ` vs 更完整副本 manual ${b.manual} 条（${b.types} 种类型，cards ${b.cards}，nodes ${b.nodes}，rev=${bm.rev}，updatedAt=${bm.updatedMs || '无'}）`);
+  },
+
+  /** 提取知识库版本元数据（rev / updatedAt / clearedAt / deviceId） */
+  _kbMetaOf(value) {
+    const meta = this._isPlainObject(value) && this._isPlainObject(value.meta) ? value.meta : {};
+    return {
+      rev: Number(meta.rev) || 0,
+      updatedMs: meta.updatedAt ? (Date.parse(meta.updatedAt) || 0) : 0,
+      updatedAt: meta.updatedAt || '',
+      clearedAt: Number(meta.clearedAt) || 0,
+      deviceId: meta.deviceId || '',
+    };
+  },
+
+  /**
+   * 知识库版本仲裁：返回 'cloud'（采用云端，不推送）或 'local' / 'local-clear'（保留本地并允许推送）。
+   *  - 云端 rev 更高或 updatedAt 更新 → cloud
+   *  - 本地 rev 更高或 updatedAt 更新（用户刚编辑过）→ local
+   *  - 版本一致 / 未知 → cloud（云端优先，绝不让旧浏览器快照反向覆盖）
+   *  - 清空只允许 clearedAt 晚于云端 updatedAt 且来自本次主动清空
+   */
+  _kbArbitrate(local, cloud, options = {}) {
+    const lm = this._kbMetaOf(local);
+    const cm = this._kbMetaOf(cloud);
+    const cloudEmpty = this._isEmptyValue(cloud);
+    const localEmpty = this._isEmptyValue(local);
+    if (options.clearIntent) {
+      const clearedAt = Number(options.clearedAt || lm.clearedAt) || 0;
+      return clearedAt > cm.updatedMs ? 'local-clear' : 'cloud';
+    }
+    if (cloudEmpty) return localEmpty ? 'cloud' : 'local';
+    if (localEmpty) return 'cloud';
+    if (lm.rev > cm.rev) return 'local';
+    if (cm.rev > lm.rev) return 'cloud';
+    /* 同版本号：只有【同一设备】且本地更新时间更新才算本地更新；
+       旧浏览器 rev=0 编辑后撞成 rev=1、deviceId 与云端不同，一律以云端为准。 */
+    if (lm.rev > 0 && lm.updatedMs > cm.updatedMs
+      && (!cm.deviceId || !lm.deviceId || cm.deviceId === lm.deviceId)) return 'local';
+    if (cm.rev > 0 && cm.updatedMs > lm.updatedMs) return 'cloud';
+    if (lm.rev === 0 && cm.rev === 0 && lm.updatedMs && cm.updatedMs) {
+      if (lm.updatedMs > cm.updatedMs) return 'local';
+      if (cm.updatedMs > lm.updatedMs) return 'cloud';
+    }
+    return 'cloud';
   },
 
   /**
@@ -1694,6 +1741,8 @@ const Store = {
       /* 🗑️ 删除保护：云端快照早于本地删除时刻（或还没确认删除）时一律不覆盖 */
       if (this._isStaleCloudSnapshot(key, options, protectedKeys)) return;
       const current = this.cache.get(key);
+      /* 记录云端知识库版本（哪怕下面因本地未确认锁提前 return），供补推仲裁使用 */
+      if (key === KB_INTEGRITY_KEY) this._lastCloudKB = data[key] === undefined ? null : data[key];
       /* ⛔ 空值锁作废：
          这把锁护的是一份【空】数据（多半是页面初始化时把空快照写回了共享存储）。
          它有两大害处：
@@ -1707,6 +1756,22 @@ const Store = {
         try { localStorage.removeItem(this._lockKeyOf(key)); } catch (error) { /* 忽略 */ }
         pending = undefined;
         console.warn(`[Store] ⛔ ${key} 的保护锁护的是一份空数据，已作废（云端有效数据可以落地了）`);
+      }
+      /* 🛡️ 知识库版本仲裁：旧浏览器残留的待同步锁若版本不新于云端，直接作废，
+         绝不允许它挡住云端 8 条，或在 _flushPending 里把旧 6 条反推上云。 */
+      if (key === KB_INTEGRITY_KEY && pending) {
+        const lockValue = pending.value || this._readLocalValue(key) || current;
+        const verdict = this._kbArbitrate(lockValue, data[key], {
+          clearIntent: pending.clear === true,
+          clearedAt: this.isCleared(key),
+        });
+        if (verdict === 'cloud') {
+          this._clearUnconfirmed(key);
+          pending = undefined;
+          console.warn(`[Store] ⛔ ${key} 本地待同步锁版本不新于云端，已作废并采用云端（防止旧快照反向覆盖）`);
+        } else {
+          this._kbGuardLog('本地版本更新，保留为待同步', lockValue, data[key]);
+        }
       }
       /* ⛔ 强制模式（手机端"手动拉取云端"）：云端有数据而本地是空的，
          就【必须】用云端的覆盖本地 —— 哪怕本地还挂着一把未确认锁。
@@ -1818,6 +1883,49 @@ const Store = {
         if (this._isMeetKey(key) && this._countOf(next) > 0) this._updateBackup(key, next, {});
         return;
       }
+      /* 🛡️ 知识库版本仲裁（核心）：按 meta.rev / meta.updatedAt 决策，叠加完整性保护，
+         绝不让旧浏览器 6 条快照反向覆盖云端 8 条。优先于所有通用空值/反推规则。 */
+      if (key === KB_INTEGRITY_KEY) {
+        this._lastCloudKB = next;
+        const clearIntent = pending?.clear === true || clearPending;
+        const verdict = this._kbArbitrate(current, next, {
+          clearIntent, clearedAt: this.isCleared(key),
+        });
+        const cloudRicher = this._kbIsTruncated(current, next);   // 云端比本地更完整
+        const localRicher = this._kbIsTruncated(next, current);   // 本地比云端更完整
+        console.log(`[Store] 🔎 ${KB_INTEGRITY_KEY} 版本仲裁：`
+          + `本地 rev=${this._kbMetaOf(current).rev} manual=${this._kbProfile(current).manual}`
+          + ` / 云端 rev=${this._kbMetaOf(next).rev} manual=${this._kbProfile(next).manual}`
+          + ` → 版本判定 ${verdict}${cloudRicher ? '（云端更完整）' : ''}${localRicher ? '（本地更完整）' : ''}`);
+        /* 云端更完整（或本地被截断）且本地版本不更新 → 一律采用云端，不推送 */
+        if (cloudRicher && verdict !== 'local' && verdict !== 'local-clear') {
+          this._kbGuardLog('云端更完整且本地版本不更新，采用云端', current, next);
+          this._traceEmptyWrite(key, current, next, '_applyCloud()（知识库版本仲裁）');
+          this._clearUnconfirmed(key);
+          this.cache.set(key, next);
+          changed.push(key);
+          return;
+        }
+        if (verdict === 'cloud') {
+          this._traceEmptyWrite(key, current, next, '_applyCloud()（知识库版本仲裁）');
+          this._clearUnconfirmed(key);
+          this.cache.set(key, next);
+          changed.push(key);
+          return;
+        }
+        /* 本地版本更新 / 本次主动清空 → 保留本地并允许推送 */
+        report.refused.push(key);
+        if (pending) {
+          this._persistSafely(key, current, { at: pending.at, deletedIds: pending.deletedIds });
+        } else if (this._localWrites.has(key)
+          || (key === KB_INTEGRITY_KEY && !this._isEmptyValue(current) && !cloudEmpty)) {
+          /* 知识库启动时盘上的锁不进待写队列；若仲裁确认本地版本更新，重新上锁并推送，
+             避免离线期间的高版本编辑被丢掉。云端为空时仍禁止自动反推。 */
+          this._markUnconfirmed(key, current);
+          this._persistSafely(key, current);
+        }
+        return;
+      }
       /* 🛑 底线规则（对【所有】键生效，不只是运动会数据）：
          云端这一份是空的，而本地有真实数据 → 绝对拒绝覆盖。
          以前这条只对 pe_sports_meet_* 生效，于是"体测数据上传失败 → 云端表被洗空 →
@@ -1861,20 +1969,7 @@ const Store = {
           return;
         }
       }
-      /* 🛡️ 知识库完整性闸门：云端 manual 若被截断（丢整类文稿/流程或卡片），
-         绝不用它覆盖本地更完整的副本，并把本地完整副本反推回云端修好它。 */
-      if (key === KB_INTEGRITY_KEY) {
-        const clearIntent = pending?.clear === true || clearPending;
-        if (!clearIntent && !this.isCleared(key) && !cloudEmpty
-          && this._kbIsTruncated(next, current)) {
-          this._kbGuardLog('云端 manual 被截断，拒绝覆盖本地完整副本', next, current);
-          report.refused.push(key);
-          this._lastCloudKB = next;
-          this._pushBackToCloud(key, current);
-          return;
-        }
-        this._lastCloudKB = next;
-      }
+      if (key === KB_INTEGRITY_KEY) this._lastCloudKB = next;
       this._traceEmptyWrite(key, current, next, '_applyCloud()（云端覆盖）');
       this.cache.set(key, next);
       // 云端已确认是空：把落盘标记升级为"已确认"，只留沉降期挡在飞的旧结果
@@ -1899,6 +1994,12 @@ const Store = {
    * 上锁 + 立即重试，保证推送期间云端旧（空）数据也别想再覆盖本地。
    */
   _pushBackToCloud(key, value) {
+    /* 🛡️ 知识库禁止启动/恢复期自动反推：只有用户明确编辑保存（Store.write 的未确认锁）
+       才允许推送；本地非空绝不自动把旧快照反推覆盖云端。 */
+    if (key === KB_INTEGRITY_KEY) {
+      console.log(`[Store] ⛔ ${key} 禁止自动反推，仅用户编辑保存才允许推送`);
+      return;
+    }
     if (this.isCleared(key)) return;                // ✅ 已清空：绝不把旧本地数据反推回云端
     /* 🛡️ 启动 / 恢复期：本地是空的（或只有 clearedAt）时，无论云端有没有数据都绝反推。
        有云端数据证据时打印指定诊断，否则说明首次 GET 还没回来，同样等待。 */
@@ -3107,6 +3208,14 @@ const Store = {
         try { localStorage.removeItem(lockKey); } catch (error) { /* 忽略 */ }
         return;
       }
+      /* 🛡️ 知识库启动恢复的锁【只留在盘上保护，绝不进待写队列】：
+         一旦进了 _pendingWrites，_flushPending / _resumeBackgroundPushes 会在云端 GET
+         回来之前就把旧浏览器 6 条快照抢先 POST 上云。必须等云端版本仲裁后再决定
+         作废本地锁（采用云端）或保留本地新编辑（重新上锁推送）。 */
+      if (key === KB_INTEGRITY_KEY) {
+        console.warn(`[Store] ⛔ ${key} 启动时只上锁保护、不自动补推，等待云端版本仲裁`);
+        return;
+      }
       this._pendingWrites.set(key, {
         value,
         at: info?.at || Date.now(),
@@ -3318,16 +3427,18 @@ const Store = {
       if (timer) { clearTimeout(timer); this._criticalTimers.delete(timer); }
       return false;
     }
-    /* 🛡️ 知识库完整性闸门：绝不用被截断的 6 条成果覆盖云端更完整的 8 条（含文稿/流程）。
-       只拦「整类/多条/卡片/节点丢失」的明显截断；用户正常删 1 条或显式清空不受影响。 */
-    if (key === KB_INTEGRITY_KEY && this._lastCloudKB
-      && !options.allowEmpty && !options.clearIntent
-      && this._kbIsTruncated(value, this._lastCloudKB)) {
-      this._kbGuardLog('检测到截断数据，拒绝覆盖云端完整副本', value, this._lastCloudKB);
-      this._clearUnconfirmed(key);
-      this.cache.set(key, this._lastCloudKB);
-      try { localStorage.setItem(key, JSON.stringify(this._lastCloudKB)); } catch (error) { /* 忽略 */ }
-      return false;
+    /* 🛡️ 知识库版本仲裁 + 完整性闸门：版本不新于云端或内容被截断时，绝不推送覆盖云端。
+       用户实际编辑保存（rev 已 +1）才放行；显式清空走 _persistClear 专属通道。 */
+    if (key === KB_INTEGRITY_KEY && this._lastCloudKB !== undefined
+      && !options.allowEmpty && !options.clearIntent) {
+      const verdict = this._kbArbitrate(value, this._lastCloudKB);
+      if (verdict === 'cloud' || this._kbIsTruncated(value, this._lastCloudKB)) {
+        this._kbGuardLog(`版本仲裁=${verdict}，拒绝覆盖云端完整副本`, value, this._lastCloudKB);
+        this._clearUnconfirmed(key);
+        this.cache.set(key, this._lastCloudKB);
+        try { localStorage.setItem(key, JSON.stringify(this._lastCloudKB)); } catch (error) { /* 忽略 */ }
+        return false;
+      }
     }
     // 写入同样带超时：网络挂起时不会一直 pending，失败会进入待写队列
     // snapshotAt：这份本地快照是什么时候生成的 —— 服务端据此判断"哪些行比我新"，
@@ -3358,11 +3469,22 @@ const Store = {
       console.warn(`[Store] ⚠️ ${key} 的 Payload 超过 4MB，可能被网关/Vercel 拒绝（502/413）。`
         + ' 数据仍完整保留在本机；请精简数据后重试，或在控制台执行 Store.retryFailedKeys()。');
     }
-    await this._fetchJSON('/api/data', {
+    const response = await this._fetchJSON('/api/data', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body,
     });
+    /* 🛡️ 后端版本仲裁拒绝旧写（skipped:true / reason:'stale'）：清掉本地待写锁，
+       保留云端副本，等下次同步用云端覆盖本地，绝不重试覆盖。 */
+    const report = Array.isArray(response?.report) ? response.report : [];
+    const stale = report.find(item => item?.key === key && item?.skipped === true && item?.reason === 'stale');
+    if (stale) {
+      console.warn(`[Store] ⛔ ${key} 后端版本仲裁拒绝旧写（云端 rev=${stale.cloudRev}，`
+        + `本地 rev=${stale.incomingRev}），已放弃推送并等待云端覆盖本地`);
+      this._clearUnconfirmed(key);
+      this._lastCloudKB = undefined;
+      return false;
+    }
     if (key === KB_INTEGRITY_KEY) this._lastCloudKB = value;
     return true;
   },
@@ -3473,6 +3595,26 @@ const Store = {
       if (this.isLocalOnly(key)) {
         this._clearUnconfirmed(key);
         continue;
+      }
+      /* 🛡️ 知识库云端版本未知时绝不补推：必须等云端 GET 回来由版本仲裁裁决，
+         否则旧浏览器快照会在首轮同步里抢先把云端洗掉。 */
+      if (key === KB_INTEGRITY_KEY && this._lastCloudKB === undefined) {
+        console.log(`[Store] ⛔ ${key} 云端版本尚未确认，跳过补推，等待版本仲裁`);
+        continue;
+      }
+      /* 🛡️ 知识库补推前再做一次版本仲裁：旧快照版本不新于云端则放弃补推并采用云端 */
+      if (key === KB_INTEGRITY_KEY && this._lastCloudKB !== undefined) {
+        const verdict = this._kbArbitrate(entry.value, this._lastCloudKB, {
+          clearIntent: entry.clear === true,
+          clearedAt: this.isCleared(key),
+        });
+        if (verdict === 'cloud') {
+          this._kbGuardLog('补推队列中的旧快照版本不新于云端，放弃补推', entry.value, this._lastCloudKB);
+          this._clearUnconfirmed(key);
+          this.cache.set(key, this._lastCloudKB);
+          try { localStorage.setItem(key, JSON.stringify(this._lastCloudKB)); } catch (error) { /* 忽略 */ }
+          continue;
+        }
       }
       try {
         // ⛔ 死规则在这里同样生效：空载荷永远不发；清空只走 _persistClear 且必须新鲜

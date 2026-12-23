@@ -916,7 +916,7 @@ await test('⑳ 工作手册全类型保留：6 成果 + 1 文稿 + 1 流程不�
   equal(SportsKB.filteredManual().length, 6, '「我的成果」专项分类按设计显示 6 条成果');
   SportsKB.ui.manualCategory = '课题教研';
   equal(SportsKB.filteredManual().length, 1, '文稿在「课题教研」分类可见');
-  includes(KB_SOURCE, 'manualTypes: this.state.manual.reduce', '诊断输出含工作手册类型分布');
+  includes(KB_SOURCE, 'manualTypes: this.manualTypeCounts', '诊断输出含工作手册类型分布');
 });
 
 await test('㉑ 类型别名兼容与完整 payload：英文/未知类型不丢，nodes/cards/meta 完整写出', () => {
@@ -958,6 +958,35 @@ await test('㉑ 类型别名兼容与完整 payload：英文/未知类型不丢�
   equal(SportsKB.manualTypeCounts(packed.manual)['文稿'], 1, '类型分布统计含文稿');
   equal(SportsKB.manualTypeCounts(packed.manual)['流程'], 1, '类型分布统计含流程');
   includes(KB_SOURCE, 'manualTypes: this.manualTypeCounts', 'load/save 诊断输出类型分布');
+});
+
+await test('㉒ 版本元数据：仅用户编辑递增 rev/updatedAt，load/normalize 不写回', () => {
+  const writesBefore = storeCalls.write.length;
+  const raw = SportsKB.emptyState();
+  raw.manual = [{ id: 'M1', title: '成果', type: '成果', category: '我的成果' }];
+  raw.meta = { rev: 5, updatedAt: '2026-12-22T08:00:00.000Z', deviceId: 'dev-A' };
+  memory[SportsKB.STORAGE_KEY] = raw;
+  const loaded = SportsKB.load();
+  equal(loaded.meta.rev, 5, 'load 保留云端 rev');
+  equal(loaded.meta.updatedAt, '2026-12-22T08:00:00.000Z', 'load 保留云端 updatedAt');
+  equal(loaded.meta.deviceId, 'dev-A', 'load 保留云端 deviceId');
+  equal(storeCalls.write.length, writesBefore, 'load 只更新内存，不写回 Store');
+  const normalized = SportsKB.normalize(raw);
+  equal(normalized.meta.rev, 5, 'normalize 不改变 rev');
+  equal(normalized.meta.updatedAt, '2026-12-22T08:00:00.000Z', 'normalize 不改变 updatedAt');
+  SportsKB.state = loaded;
+  SportsKB.save({ bump: false });
+  equal(SportsKB.state.meta.rev, 5, '非内容保存不递增 rev');
+  SportsKB.save();
+  equal(SportsKB.state.meta.rev, 6, '用户编辑保存递增 rev');
+  assert(SportsKB.state.meta.updatedAt && SportsKB.state.meta.updatedAt !== '2026-12-22T08:00:00.000Z',
+    '用户编辑保存更新 updatedAt');
+  assert(SportsKB.state.meta.deviceId, '写入 deviceId');
+  equal(memory[SportsKB.STORAGE_KEY].meta.rev, 6, '完整 payload 写入 Store 含新 rev');
+  assert(SUPABASE_SOURCE.includes("key === 'pe_sports_kb_v1' && !clearIntent && !options.force"),
+    '后端写前版本仲裁存在');
+  assert(SUPABASE_SOURCE.includes("skipped: true, reason: 'stale'"), '后端拒绝旧写返回 skipped:stale');
+  assert(STORE_SOURCE.includes('_kbArbitrate('), '前端版本仲裁存在');
 });
 
 const failed = results.filter(item => !item.ok);

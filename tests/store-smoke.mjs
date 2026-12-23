@@ -929,17 +929,22 @@ await test('㊶ clearedAt 超过 10 分钟自动失效，新鲜标记仍有效',
   equal(env.Store.isCleared(KB_KEY), fresh, '10 分钟内的清空标记仍应有效');
 });
 
-await test('㊷ 本地有数据、云端空 → 仍允许把本地数据补推到云端', async () => {
+await test('㊷ 本地有数据、云端空 → 非知识库键仍补推；知识库禁止启动自动补推', async () => {
   const localNodes = [{ id: 'n-local', title: '本地成果' }];
   const env = createStore({
-    seed: { [KB_KEY]: kbSnapshot(localNodes) },
+    seed: {
+      [KB_KEY]: kbSnapshot(localNodes),
+      pe_lesson_plans: { items: [{ id: 'l-1', title: '本地教案' }] },
+    },
     cloud: () => ({ mode: 'supabase', partial: false, data: {} }),
   });
   await env.Store.start();
   await env.pump();
-  const posts = env.calls.filter(call => call.method === 'POST'
-    && call.body?.key === KB_KEY && call.body?.value?.nodes?.length > 0);
-  assert(posts.length > 0, '本地有数据、云端为空时必须正常补推，不能被新保护误伤');
+  const lessonPosts = env.calls.filter(call => call.method === 'POST'
+    && call.body?.key === 'pe_lesson_plans' && call.body?.value?.items?.length > 0);
+  assert(lessonPosts.length > 0, '非知识库键本地有数据、云端为空时仍应正常补推');
+  const kbPosts = env.calls.filter(call => call.method === 'POST' && call.body?.key === KB_KEY);
+  equal(kbPosts.length, 0, '知识库禁止启动自动补推，避免旧浏览器覆盖云端');
 });
 
 await test('㊸ 校队/课表/教案本地空时同样不反推，采用云端数据', async () => {
@@ -971,12 +976,15 @@ function kbFullSnapshot() {
       { id: 'M_DOC', type: '文稿', title: '文稿', content: '正文', category: '课题教研' },
       { id: 'M_PROC', type: '流程', title: '流程', steps: [{ title: '步骤1' }], category: '运动会/大课间方案与安全预案' },
     ],
-    settings: {}, meta: { updatedAt: '2026-12-23' },
+    settings: {}, meta: { rev: 3, updatedAt: '2026-12-23T10:00:00.000Z', deviceId: 'dev-new' },
   };
 }
 
 function kbTruncatedSnapshot(full) {
-  return { ...full, nodes: [], cards: [], meta: {}, manual: full.manual.slice(0, 6) };
+  return {
+    ...full, nodes: [], cards: [], manual: full.manual.slice(0, 6),
+    meta: { rev: 1, updatedAt: '2026-12-22T10:00:00.000Z', deviceId: 'dev-old' },
+  };
 }
 
 await test('㊹ 知识库完整性画像：只拦整类/多条/卡片节点丢失，不误伤正常删 1 条', () => {
@@ -993,25 +1001,26 @@ await test('㊹ 知识库完整性画像：只拦整类/多条/卡片节点丢�
   equal(env.Store._kbProfile(truncated).types, 1, '截断副本只剩 1 种类型');
 });
 
-await test('㊺ 云端知识库被截断为 6 条成果：保留本地完整副本并反推修复云端', async () => {
+await test('㊺ 本地用户编辑过（rev 更高）且更完整：保留 8 条并推送修复云端 6 条', async () => {
   const full = kbFullSnapshot();
   const truncated = kbTruncatedSnapshot(full);
   const env = createStore({
     seed: { [KB_KEY]: full },
     cloud: () => ({ mode: 'supabase', partial: false, data: { [KB_KEY]: truncated } }),
   });
+  env.Store._markUnconfirmed(KB_KEY, full);
   await env.Store.start();
   await env.pump();
   const stored = env.Store.read(KB_KEY, null);
-  equal(stored?.manual?.length, 8, '不得用云端 6 条覆盖本地完整 8 条');
+  equal(stored?.manual?.length, 8, '本地 rev 更高且更完整，不得被云端 6 条覆盖');
   equal(stored?.cards?.length, 1, '本地卡片不被清空');
   const posts = env.calls.filter(call => call.method === 'POST'
     && call.body?.key === KB_KEY && call.body?.value?.manual?.length === 8);
-  assert(posts.length > 0, '应把本地完整副本反推回云端修复');
-  assert(env.logs.some(line => line.includes('云端 manual 被截断')), '应打印截断保护诊断');
+  assert(posts.length > 0, '应将本地完整副本推送回云端修复');
+  assert(env.logs.some(line => line.includes('版本仲裁')), '应打印版本仲裁诊断');
 });
 
-await test('㊻ 本地截断时采用云端完整副本，并阻止后续 6 条写入覆盖云端', async () => {
+await test('㊻ 本地旧 6 条（rev 低）遇到云端 8 条：采用云端并阻止旧写覆盖', async () => {
   const full = kbFullSnapshot();
   const truncated = kbTruncatedSnapshot(full);
   const env = createStore({
@@ -1020,14 +1029,86 @@ await test('㊻ 本地截断时采用云端完整副本，并阻止后续 6 条�
   });
   await env.Store.start();
   await env.pump();
-  equal(env.Store.read(KB_KEY, null)?.manual?.length, 8, '云端更完整时以云端为准并更新本地');
+  equal(env.Store.read(KB_KEY, null)?.manual?.length, 8, '云端 rev 更高且更完整，以云端为准');
   env.Store.write(KB_KEY, truncated);
   await env.pump();
-  equal(env.Store.read(KB_KEY, null)?.manual?.length, 8, '截断写入不得覆盖本地完整副本');
+  equal(env.Store.read(KB_KEY, null)?.manual?.length, 8, '旧 6 条写入不得覆盖本地完整副本');
   const posts = env.calls.filter(call => call.method === 'POST'
     && call.body?.key === KB_KEY && call.body?.value?.manual?.length === 6);
-  equal(posts.length, 0, '截断写入不得 POST 覆盖云端完整数据');
-  assert(env.logs.some(line => line.includes('检测到截断数据')), '应打印截断写入拦截诊断');
+  equal(posts.length, 0, '旧 6 条写入不得 POST 覆盖云端完整数据');
+  assert(env.logs.some(line => line.includes('版本仲裁')), '应打印版本仲裁拦截诊断');
+});
+
+await test('㊼ 旧浏览器 6 条旧锁 + 云端 8 条：作废旧锁、采用云端、零 POST', async () => {
+  const full = kbFullSnapshot();
+  const truncated = kbTruncatedSnapshot(full);
+  const env = createStore({
+    seed: {
+      [KB_KEY]: truncated,
+      ['pe_store_unconfirmed_v1::' + KB_KEY]: { at: Date.now(), attempts: 0, label: '旧浏览器快照' },
+    },
+    cloud: () => ({ mode: 'supabase', partial: false, data: { [KB_KEY]: full } }),
+  });
+  await env.Store.start();
+  await env.pump();
+  equal(env.Store.read(KB_KEY, null)?.manual?.length, 8, '旧浏览器必须拉取云端 8 条覆盖本地 6 条');
+  const posts = env.calls.filter(call => call.method === 'POST' && call.body?.key === KB_KEY);
+  equal(posts.length, 0, '旧浏览器绝不能反向覆盖云端');
+  assert(env.logs.some(line => line.includes('本地待同步锁版本不新于云端')), '应打印旧锁作废诊断');
+});
+
+await test('㊽ 后端 writeData 版本仲裁：旧 rev 拒绝 skipped:stale，新 rev 放行并返回新版本', async () => {
+  const { createRequire } = await import('node:module');
+  const req = createRequire(import.meta.url);
+  const supabase = req(path.join(ROOT, 'lib/supabase.js'));
+  let stored = {
+    id: KB_KEY,
+    data: { manual: Array.from({ length: 8 }, (_, i) => ({ id: `M${i}`, type: '成果' })),
+      meta: { rev: 3, updatedAt: '2026-12-23T10:00:00.000Z' } },
+  };
+  const client = {
+    from: () => ({
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: stored, error: null }) }) }),
+      upsert: async rows => { stored = rows[0]; return { error: null }; },
+    }),
+  };
+  const stale = await supabase.writeData(KB_KEY, {
+    manual: Array.from({ length: 6 }, (_, i) => ({ id: `M${i}`, type: '成果' })),
+    meta: { rev: 1, updatedAt: '2026-12-22T10:00:00.000Z' },
+  }, { client });
+  equal(stale.skipped, true, '旧 rev 写入应返回 skipped');
+  equal(stale.reason, 'stale', '拒绝原因为 stale');
+  equal(stored.data.meta.rev, 3, '云端完整 8 条未被旧写覆盖');
+
+  const fresh = await supabase.writeData(KB_KEY, {
+    manual: Array.from({ length: 9 }, (_, i) => ({ id: `M${i}`, type: '成果' })),
+    meta: { rev: 4, updatedAt: '2026-12-23T12:00:00.000Z' },
+  }, { client });
+  equal(fresh.skipped, undefined, '新 rev 写入应放行');
+  equal(fresh.rev, 4, '写入成功返回新 rev');
+  equal(stored.data.meta.rev, 4, '云端更新到新版本');
+
+  /* 旧浏览器本地 rev=0 编辑后撞成 rev=1，虽与云端 rev 相同，但设备不同且内容被截断 → 仍须拒绝 */
+  stored = {
+    id: KB_KEY,
+    data: {
+      manual: [
+        ...Array.from({ length: 6 }, (_, i) => ({ id: `M${i}`, type: '成果' })),
+        { id: 'M_DOC', type: '文稿' }, { id: 'M_PROC', type: '流程' },
+      ],
+      cards: [{ id: 'c1' }], nodes: [{ id: 'n1' }],
+      meta: { rev: 1, updatedAt: '2026-12-23T05:03:32.853Z', deviceId: 'restore' },
+    },
+  };
+  const collision = await supabase.writeData(KB_KEY, {
+    manual: Array.from({ length: 6 }, (_, i) => ({ id: `M${i}`, type: '成果' })),
+    cards: [], nodes: [],
+    meta: { rev: 1, updatedAt: '2026-12-23T06:00:00.000Z', deviceId: 'dev-old-browser' },
+  }, { client });
+  equal(collision.skipped, true, '旧浏览器 rev=0 编辑撞成同 rev=1 也应拒绝');
+  equal(collision.reason, 'stale', '同版本截断覆盖拒绝原因为 stale');
+  equal(stored.data.manual.length, 8, '云端 8 条未被同 rev 旧写覆盖');
+  assert(supabase.CORE_READ_KEYS.includes(KB_KEY), '知识库必须在核心同步阶段就拿到云端版本');
 });
 
 const failed = results.filter(result => !result.ok);

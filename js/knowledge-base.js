@@ -480,6 +480,35 @@ const SportsKB = {
     };
   },
 
+  /** 当前浏览器/设备的稳定标识（版本仲裁日志 + 冲突溯源用） */
+  deviceId() {
+    const key = 'pe_kb_device_id';
+    try {
+      let id = localStorage.getItem(key);
+      if (!id) {
+        id = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+        localStorage.setItem(key, id);
+      }
+      return id;
+    } catch (error) {
+      return 'dev-unknown';
+    }
+  },
+
+  /**
+   * 仅在用户真正新增 / 编辑 / 删除 / 清空时递增版本（rev+1、updatedAt、deviceId）。
+   * 启动读取、normalize、compact、格式迁移一律不调用它。
+   */
+  bumpMeta() {
+    if (!this.state) return null;
+    const meta = { ...(this.state.meta || {}) };
+    meta.rev = (Number(meta.rev) || 0) + 1;
+    meta.updatedAt = new Date().toISOString();
+    meta.deviceId = this.deviceId();
+    this.state.meta = meta;
+    return meta;
+  },
+
   /** 仅管理员主动点击才载入示例；这不是启动行为，不会自动写库或推云 */
   loadSampleData() {
     if (!window.confirm('载入示例资料会写入当前知识库并同步云端，确定继续吗？')) return;
@@ -496,7 +525,7 @@ const SportsKB = {
   /** 管理员主动清空全部知识库：显式 allowEmpty + 短时（10 分钟）清空标记 */
   async clearAll() {
     if (!window.confirm('确定清空整个知识库吗？节点、卡片、抽查、工作手册都会被删除，且此操作不可恢复。')) return;
-    this.state = this.emptyState({ clearedAt: Date.now() });
+    this.state = this.emptyState({ ...(this.state?.meta || {}), clearedAt: Date.now() });
     const pending = this.save({ critical: true, delete: true, allowEmpty: true, label: '知识库清空全部' });
     this.ui.selectedNode = null;
     this.ui.selectedCard = null;
@@ -668,6 +697,8 @@ const SportsKB = {
           manual: this.state.manual.length,
         },
         manualTypes: this.manualTypeCounts(this.state.manual),
+        rev: this.state.meta?.rev || 0, updatedAt: this.state.meta?.updatedAt || '',
+        deviceId: this.state.meta?.deviceId || '',
         emptyFlags: {
           nodesEmpty: this.state.nodes.length === 0,
           cardsEmpty: this.state.cards.length === 0,
@@ -699,10 +730,10 @@ const SportsKB = {
         checks: this.state.checks.length,
         manual: this.state.manual.length,
         /* 按类型统计工作手册，便于确认「成果 / 文稿 / 流程」是否都完整保留 */
-        manualTypes: this.state.manual.reduce((counts, item) => {
-          counts[item.type] = (counts[item.type] || 0) + 1;
-          return counts;
-        }, {}),
+        manualTypes: this.manualTypeCounts(this.state.manual),
+        rev: this.state.meta?.rev || 0,
+        updatedAt: this.state.meta?.updatedAt || '',
+        deviceId: this.state.meta?.deviceId || '',
         chars: JSON.stringify(packed).length,
       },
     };
@@ -762,12 +793,16 @@ const SportsKB = {
         delete this.state.meta.clearedAt;
         clearedAtRestored = true;
       }
+      /* 🆕 版本仲裁：仅用户实际编辑保存时递增 rev / updatedAt / deviceId；
+         切换 tab 等非内容保存传 { bump: false }，避免无谓推高版本。 */
+      const bumpedMeta = options.bump === false ? { ...(this.state.meta || {}) } : this.bumpMeta();
       const packed = this.compact();
       const chars = JSON.stringify(packed).length;
       const detail = `${this.state.nodes.length} 节点 / ${this.state.cards.length} 卡片 / `
         + `${this.state.checks.length} 抽查 / ${this.state.manual.length} 手册，JSON 约 ${chars} 字符`;
       console.info(`[体育知识库] 保存 payload 明细：${detail}`, {
         manualTypes: this.manualTypeCounts(packed.manual),
+        rev: bumpedMeta.rev, updatedAt: bumpedMeta.updatedAt, deviceId: bumpedMeta.deviceId,
         emptyFlags: {
           nodesEmpty: !packed.nodes.length, cardsEmpty: !packed.cards.length,
           metaEmpty: !Object.keys(packed.meta || {}).length,
@@ -1090,7 +1125,7 @@ const SportsKB = {
   setTab(tab) {
     this.ui.tab = tab;
     this.state.settings.lastTab = tab;
-    this.save();
+    this.save({ bump: false });
     document.querySelectorAll('.kb-tab').forEach(node => node.classList.toggle('active', node.dataset.tab === tab));
     const header = document.querySelector('.kb-header-actions');
     if (header) header.innerHTML = this.renderHeaderActions();
