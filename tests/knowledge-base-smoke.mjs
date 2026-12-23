@@ -882,6 +882,43 @@ await test('⑳ 首页本周课表：键配置、旧格式兼容与诊断', () =
   includes(CSS_SOURCE, '.kb-achievement-thumb[src=""]', '空图片路径不渲染占位');
 });
 
+await test('⑳ 工作手册全类型保留：6 成果 + 1 文稿 + 1 流程不丢失', () => {
+  const types = SportsKB.MANUAL_TYPES.map(item => item.id);
+  assert(types.includes('成果') && types.includes('文稿') && types.includes('流程'), '类型定义含成果/文稿/流程');
+  const raw = {
+    version: 1,
+    nodes: [], cards: [], checks: [],
+    manual: [
+      ...['市基本功', '区基本功', '2025继续教育证明', '2026继续教育证明', '排球优秀教练员', '羽毛球优秀教练']
+        .map((title, index) => ({ id: `M_RESULT_${index}`, type: '成果', title, category: '我的成果' })),
+      { id: 'M_FLOW', type: '流程', title: '大课间录制流程', category: '运动会/大课间方案与安全预案',
+        steps: [{ title: '候场', desc: '整队' }] },
+      { id: 'M_DOC', type: '文稿', title: '《从一张体测表到一场校运会》', category: '课题教研', content: '## 一、背景\n正文' },
+    ],
+    meta: {}, settings: {},
+  };
+  const state = SportsKB.normalize(raw);
+  equal(state.manual.length, 8, '归一化保留全部 8 条手册记录');
+  equal(state.manual.filter(item => item.type === '成果').length, 6, '成果 6 条');
+  equal(state.manual.filter(item => item.type === '文稿').length, 1, '文稿 1 条');
+  equal(state.manual.filter(item => item.type === '流程').length, 1, '流程 1 条');
+  equal(state.manual.find(item => item.id === 'M_FLOW').steps.length, 1, '流程步骤保留');
+  includes(state.manual.find(item => item.id === 'M_DOC').content, '正文', '文稿正文保留');
+  SportsKB.state = state;
+  const compacted = SportsKB.compact();
+  equal(compacted.manual.length, 8, 'compact 写入 Store 前保留全部 8 条');
+  equal(compacted.manual.filter(item => item.type !== '成果').length, 2, '文稿与流程不会被过滤');
+  SportsKB.ui.tab = 'manual';
+  SportsKB.ui.manualCategory = '全部资料';
+  SportsKB.ui.manualSearch = '';
+  equal(SportsKB.filteredManual().length, 8, '「全部资料」筛选结果包含全部 8 条');
+  SportsKB.ui.manualCategory = '我的成果';
+  equal(SportsKB.filteredManual().length, 6, '「我的成果」专项分类按设计显示 6 条成果');
+  SportsKB.ui.manualCategory = '课题教研';
+  equal(SportsKB.filteredManual().length, 1, '文稿在「课题教研」分类可见');
+  includes(KB_SOURCE, 'manualTypes: this.state.manual.reduce', '诊断输出含工作手册类型分布');
+});
+
 const failed = results.filter(item => !item.ok);
 console.log(`\n📊 体育知识库测试：${results.length - failed.length}/${results.length} 通过\n`);
 if (failed.length) process.exit(1);

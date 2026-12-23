@@ -670,6 +670,11 @@ const SportsKB = {
         cards: this.state.cards.length,
         checks: this.state.checks.length,
         manual: this.state.manual.length,
+        /* 按类型统计工作手册，便于确认「成果 / 文稿 / 流程」是否都完整保留 */
+        manualTypes: this.state.manual.reduce((counts, item) => {
+          counts[item.type] = (counts[item.type] || 0) + 1;
+          return counts;
+        }, {}),
         chars: JSON.stringify(packed).length,
       },
     };
