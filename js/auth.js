@@ -284,7 +284,10 @@ const Auth = {
    * 前缀保证以后新加的按钮也不会漏。
    */
   ADMIN_ACTIONS: new Set([
-    'setAllEventFormats', 'setScheduleDay', 'startSportsMeetTitleEdit', 'reuseLessonTemplate',
+    'setAllEventFormats', 'setScheduleDay', 'updateScheduleEntry', 'submitArrangeForm',
+    'saveTimeDraft', 'saveProjectTime', 'clearAllScheduleTimes', 'clearProjectTime',
+    'clearAllArrangements', 'saveDetail', 'autoArrangeCurrent', 'submitAutoArrangeForm', 'saveSelectedEventResults',
+    'startSportsMeetTitleEdit', 'reuseLessonTemplate',
     'triggerUpload', 'continueLessonWithAI', 'autoFixStructure', 'openLessonModal',
     'openMeetEventManager', 'openBulkClassChange', 'requestFitnessPurge', 'requestClearFitnessWeek',
     'requestMeetPurge', 'resetFitnessForm', 'handleToggleTodo', 'toggleLessonFavorite',
@@ -301,6 +304,11 @@ const Auth = {
     'exportAwardList', 'exportSelectedStudents', 'exportRegistrationTemplateExcel',
     'exportRankingCsv', 'exportRankingExcel', 'printUnitPlan', 'printSchedule',
     'printFilteredScoreSheets', 'printAllScoreSheets', 'reloadRefereePage', 'renderPage',
+    'printRegistration', 'printOrderBook', 'printCheckin', 'printResultsBook', 'printTeamScores',
+    'exportRegistrationExcel', 'invokeParentAction', 'openArrangeModal', 'closeArrangeModal',
+    'openTimeModal', 'closeTimeModal', 'previewTimeDraft', 'openProjectDetail',
+    'closeProjectDetail', 'setTimeDraftMode', 'toggleTimeDraft', 'moveTimeDraft',
+    'openAutoArrangeModal', 'closeAutoArrangeModal', 'exportCurrentMeet',
     'toggleUnitModule', 'toggleAllUnitModules', 'showUnitLessonDetail', 'lessonView',
     'favoritesOnly', 'selectedResourceTag', 'selectSportsMeetTab', 'openFitnessDayDetail',
     'openClassDetail', 'openUnitResourcePicker', 'backToStep1', 'OfflineResources.view',

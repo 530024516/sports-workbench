@@ -101,14 +101,16 @@ function normalizeCustomMeetEvent(raw = {}) {
   // 云端/本地镜像可能被写脏（null、字符串、缺字段），一律先兜底再取字段
   const source = raw && typeof raw === 'object' ? raw : {};
   const name = String(source.name ?? '').trim();
-  if (!name) return { id: '', name: '', gender: 'both', relay: false, type: 'field', grades: [] };
-  const gender = source.gender === 'male' || source.gender === 'female' ? source.gender : 'both';
+  if (!name) return { id: '', name: '', gender: 'mixed', relay: false, type: 'field', grades: [] };
+  const gender = typeof MeetModel !== 'undefined' && typeof MeetModel.normalizeGenderGroup === 'function'
+    ? MeetModel.normalizeGenderGroup(source.gender || 'mixed')
+    : (source.gender === 'male' || source.gender === 'female' ? source.gender : 'mixed');
   const relay = source.relay === true;
   const safeId = String(source.id ?? '').replace(/[^A-Za-z0-9_-]/g, '');
   return {
     id: safeId || `evt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     name,
-    gender,                       // 'both' | 'male' | 'female'
+    gender,                       // 'male' | 'female' | 'mixed'
     relay,
     type: relay || templateEventIsTrack(name) ? 'track' : 'field',
     grades: Array.isArray(source.grades) ? source.grades.filter(grade => Number.isInteger(grade)) : [],
@@ -118,7 +120,9 @@ function normalizeCustomMeetEvent(raw = {}) {
 
 /** 项目 → 模板里实际要生成的分组行（只设男子组就只出男子行） */
 function customEventGenderGroups(event) {
-  const gender = String(event?.gender ?? 'both');
+  const gender = typeof MeetModel !== 'undefined' && typeof MeetModel.normalizeGenderGroup === 'function'
+    ? MeetModel.normalizeGenderGroup(event?.gender || 'mixed')
+    : String(event?.gender ?? 'mixed');
   if (gender === 'male') return [GENDER_GROUPS.male];
   if (gender === 'female') return [GENDER_GROUPS.female];
   return [GENDER_GROUPS.male, GENDER_GROUPS.female];
@@ -157,41 +161,77 @@ function removeCustomMeetEvent(id) {
 function isManagedRelayEvent(name) {
   const target = String(name ?? '').trim().toLowerCase();
   if (!target) return false;
-  return getCustomMeetEvents().some(event => event.name.toLowerCase() === target && event.relay === true);
+  return getAuthoritativeEventMeta().get(target)?.relay === true;
 }
 
-/** 项目选项：内置项目库 + 自定义项目 + 本次运动会已经出现过的项目（避免老师自建项目丢失） */
+/**
+ * 项目选项【唯一权威来源】：当前赛事 meet.events 优先。
+ * 只有在当前赛事没有配置项目时，才回退到自定义项目库 / 内置项目库 / 历史项目名，
+ * 绝不让内置库或旧项目库覆盖「项目设置」里改过的性别、参赛方式、类型与名称。
+ */
 function getTemplateEventOptions(extraEventNames = []) {
-  const events = MEET_EVENT_LIBRARY.map(event => ({
-    ...event,
-    genders: [GENDER_GROUPS.male, GENDER_GROUPS.female],
-    custom: false,
-  }));
-  const known = new Set(events.map(event => String(event.name).toLowerCase()));
-
-  // ① 项目管理里保存的自定义项目：自动合并，调用方无需额外传参
-  getCustomMeetEvents().forEach(event => {
-    const key = event.name.toLowerCase();
-    if (known.has(key)) return; // 与内置项目重名：内置项目已覆盖男女两组
+  const known = new Set();
+  const events = [];
+  const push = (item, custom) => {
+    const name = String(item?.name ?? '').trim();
+    const key = name.toLowerCase();
+    if (!name || known.has(key)) return;
     known.add(key);
-    events.push({ ...event, genders: customEventGenderGroups(event), custom: true });
-  });
+    events.push({ ...item, name, custom });
+  };
 
-  // ② 本次运动会已出现过的项目名（兼容历史数据）
+  // ① 当前赛事「项目设置」为权威（多赛事架构下每个赛事独立）
+  const meet = typeof MeetModel !== 'undefined' && typeof MeetModel.getCurrentMeet === 'function'
+    ? MeetModel.getCurrentMeet() : null;
+  if (meet && Array.isArray(meet.events) && meet.events.length) {
+    meet.events.forEach(raw => {
+      const item = MeetModel.normalizeEvent(raw);
+      if (!item) return;
+      const gender = MeetModel.normalizeGenderGroup(item.gender);
+      push({
+        id: item.id,
+        name: item.name,
+        displayName: item.displayName,
+        type: item.type,
+        participation: item.participation,
+        relay: item.participation === 'team',
+        gender,
+        grades: [],
+        genders: gender === 'male' ? [GENDER_GROUPS.male]
+          : gender === 'female' ? [GENDER_GROUPS.female]
+            : [GENDER_GROUPS.male, GENDER_GROUPS.female],
+      }, true);
+    });
+  }
+
+  // ② 无当前赛事项目时才启用兜底：自定义项目库 → 内置项目库
+  if (!events.length) {
+    getCustomMeetEvents().forEach(event => push({ ...event, genders: customEventGenderGroups(event) }, true));
+    MEET_EVENT_LIBRARY.forEach(event => push({
+      ...event, genders: [GENDER_GROUPS.male, GENDER_GROUPS.female],
+    }, false));
+  }
+
+  // ③ 本次运动会已出现过的历史项目名（只补名称，不覆盖已有属性）
   (extraEventNames || []).forEach(name => {
-    const eventName = String(name ?? '').trim();
-    if (!eventName || known.has(eventName.toLowerCase())) return;
-    known.add(eventName.toLowerCase());
-    events.push({
-      name: eventName,
-      type: templateEventIsTrack(eventName),
-      relay: templateEventIsRelay(eventName),
+    push({
+      name,
+      type: templateEventIsTrack(name),
+      relay: templateEventIsRelay(name),
       grades: [],
       genders: [GENDER_GROUPS.male, GENDER_GROUPS.female],
-      custom: false,
-    });
+    }, false);
   });
   return events;
+}
+
+/** 模板导出 / 导入共用的项目属性索引（与项目设置同源） */
+function getAuthoritativeEventMeta() {
+  const map = new Map();
+  getTemplateEventOptions().forEach(event => {
+    if (event.name) map.set(event.name.toLowerCase(), event);
+  });
+  return map;
 }
 
 function templateEventIsRelay(name) {
@@ -554,8 +594,9 @@ function buildSheetXML(sheet) {
   const cols = (sheet.colWidths || []).map((width, index) =>
     `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join('');
 
+  const headerRow = Number.isInteger(sheet.headerRow) ? sheet.headerRow : 0;
   const body = sheet.rows.map((row, rowIndex) => {
-    const style = rowIndex === 0 ? 1 : 2;
+    const style = rowIndex === headerRow ? 1 : 2;
     const cells = row.map((value, columnIndex) => {
       const text = String(value ?? '');
       if (text === '') {
@@ -564,7 +605,7 @@ function buildSheetXML(sheet) {
       return `<c r="${columnName(columnIndex + 1)}${rowIndex + 1}" s="${style}" t="inlineStr">`
         + `<is><t xml:space="preserve">${escapeXML(text)}</t></is></c>`;
     }).join('');
-    const height = rowIndex === 0 ? ' ht="30" customHeight="1"' : '';
+    const height = rowIndex === headerRow ? ' ht="30" customHeight="1"' : '';
     return `<row r="${rowIndex + 1}"${height} spans="1:${columnCount}">${cells}</row>`;
   }).join('');
 
@@ -948,10 +989,10 @@ function parseFlatRegistrationRows(rows, options = {}) {
   const headerIndex = findFlatHeaderIndex(rows);
   if (headerIndex < 0) throw new Error('不是有效的报名模板：第一行应包含 班级、项目、组别、选手1 等列');
   const columns = mapFlatColumns(rows[headerIndex]);
-  // 自定义项目元数据：项目名 → { relay, gender }
+  // 项目元数据：项目名 → { relay, gender }（与当前赛事项目设置同源）
   const customEvents = Array.isArray(options.customEvents)
     ? options.customEvents
-    : getCustomMeetEvents();
+    : [...getAuthoritativeEventMeta().values()];
   const eventMeta = new Map();
   customEvents.map(normalizeCustomMeetEvent).forEach(event => {
     if (event.name) eventMeta.set(event.name.toLowerCase(), event);
@@ -1014,7 +1055,7 @@ function parseFlatRegistrationRows(rows, options = {}) {
     const meta = eventMeta.get(eventName.toLowerCase());
     const relay = meta ? meta.relay === true : templateEventIsRelay(eventName);
     // 只设了男子组/女子组的自定义项目，组别不符要提示（否则名单会混进错误组别）
-    if (meta && meta.gender && meta.gender !== 'both' && meta.gender !== gender) {
+    if (meta && meta.gender && meta.gender !== 'both' && meta.gender !== 'mixed' && meta.gender !== gender) {
       issues.push(makeImportIssue({
         line: lineNumber, column: groupColumn, field: '组别',
         message: `「${eventName}」在项目管理中只设置了${meta.gender === 'male' ? '男子' : '女子'}组`,
@@ -1088,6 +1129,168 @@ function parseFlatRegistrationRows(rows, options = {}) {
     uniqueIssues.push(issue);
   });
   return { athletes: [...imported.values()], errors: uniqueIssues.map(issue => issue.text), issues: uniqueIssues };
+}
+
+/* ---------------- 按单位导出独立报名表（图4 模板） ---------------- */
+
+function safeFileName(text) {
+  return String(text ?? '').replace(/[\\/:*?"<>|\r\n]/g, '_').trim() || '运动会';
+}
+
+/** 生成单个单位的报名表工作簿（个人项目 Sheet + 接力与集体 Sheet） */
+function buildUnitRegistrationWorkbook(options = {}) {
+  const meet = options.meet || (typeof MeetModel !== 'undefined' ? MeetModel.getCurrentMeet() : null) || {};
+  const unit = options.unit || { name: '参赛单位' };
+  const events = Array.isArray(options.events)
+    ? options.events
+    : (typeof MeetModel !== 'undefined' ? MeetModel.deriveEventsFromLegacy(meet) : []);
+  const athletes = Array.isArray(options.athletes) ? options.athletes : (Array.isArray(meet.athletes) ? meet.athletes : []);
+  const rules = meet.rules || {};
+  const maxPerson = Number(rules.maxEventsPerPerson) || 2;
+  const maxUnit = Number(rules.maxPerUnitPerEvent) || 3;
+  const maxTeams = Number(rules.maxTeamsPerEvent) || 1;
+
+  const individual = events.filter(event => event.participation !== 'team');
+  const team = events.filter(event => event.participation === 'team');
+  const unitName = String(unit.name || '');
+  const normalizeKey = value => {
+    const digits = { 一: '1', 二: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9', 十: '10' };
+    let text = String(value ?? '').trim().replace(/\s+/g, '');
+    text = text.replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+    text = text.replace(/年级([一二三四五六七八九十])班/, (_, d) => `年级${digits[d] || d}班`);
+    return text.replace(/班$/, '');
+  };
+  const unitKey = normalizeKey(unitName);
+  const unitAthletes = athletes.filter(a => {
+    const uid = String(a?.unitId || '');
+    if (uid && unit.id) return uid === String(unit.id);
+    const name = normalizeKey(a?.unitName || a?.className);
+    return Boolean(unitKey && name === unitKey);
+  });
+
+  const ruleText = `（每人限报 ${maxPerson} 项，每项限报 ${maxUnit} 人，每单位每项限报 ${maxTeams} 队）`;
+  const titleRow = [`${meet.name || '运动会'} · 报名表 ${ruleText}`];
+  const unitRow = [`参赛单位：${unitName}`];
+  const header = ['姓名', '参赛类别', '学号', ...individual.map(event => event.name)];
+  const blankRows = Math.max(12, unitAthletes.length + 6);
+  const lastDataRow = 3 + blankRows;
+  const limitRow = Math.max(100, lastDataRow);
+  const dataRows = [];
+  for (let i = 0; i < blankRows; i += 1) {
+    const athlete = unitAthletes[i];
+    dataRows.push([
+      athlete?.name || '',
+      athlete?.gender === 'female' ? '女' : athlete?.gender === 'male' ? '男' : '',
+      athlete?.studentNo || '',
+      ...individual.map(() => ''),
+    ]);
+  }
+  const rows = [
+    titleRow, unitRow, header, ...dataRows,
+    [`填写说明：个人项目填 1 或 √ 表示报名；同一项目超过限报 ${maxUnit} 人、同一运动员超过限报 ${maxPerson} 项会自动标红提醒。`],
+  ];
+
+  // 条件格式：仅在「超过」限制时标红（= 限制数合法不变红；dxfId=0 为浅红底红字）
+  // 注意：COUNTIF(range,"1") 已同时匹配数值 1 与文本 "1"，不能再累加 "1.0"，否则每个填 1 会被重复计数。
+  const conditionalFormattings = [];
+  if (individual.length) {
+    individual.forEach((_, index) => {
+      const col = columnName(4 + index);
+      const marks = ['1', '√', '✓'].map(m => `COUNTIF(${col}$4:${col}$${limitRow},"${m}")`).join('+');
+      const hasMark = `OR(${col}4="1",${col}4="√",${col}4="✓")`;
+      conditionalFormattings.push({
+        sqref: `${col}4:${col}${limitRow}`,
+        formula: `AND(${hasMark},${marks}>${maxUnit})`,
+      });
+    });
+    const endCol = columnName(4 + individual.length - 1);
+    const personMarks = ['1', '√', '✓'].map(m => `COUNTIF(D4:${endCol}4,"${m}")`).join('+');
+    conditionalFormattings.push({
+      sqref: `A4:A${limitRow}`,
+      formula: `AND($A4<>"",${personMarks}>${maxPerson})`,
+    });
+  }
+
+  const sheets = [{
+    name: '个人项目',
+    rows,
+    headerRow: 2,
+    colWidths: [14, 14, 18, ...individual.map(() => 11)],
+    freezeRow: 3,
+    conditionalFormattings,
+  }];
+
+  if (team.length) {
+    const teamCount = Math.max(3, maxTeams + 1);
+    const firstRelayRow = 4;
+    const lastRelayRow = 3 + team.length;
+    const firstTeamCol = columnName(2);
+    const lastTeamCol = columnName(1 + teamCount);
+    const teamSlots = Array.from({ length: teamCount }, (_, i) => `IF(${columnName(2 + i)}${firstRelayRow}<>"",1,0)`).join('+');
+    sheets.push({
+      name: '接力与集体',
+      rows: [
+        titleRow, unitRow,
+        ['项目', ...Array.from({ length: teamCount }, (_, i) => `${i + 1}队`)],
+        ...team.map(event => [event.name, ...Array(teamCount).fill('')]),
+        [`填写说明：接力 / 集体项目填写单位名或队名；每单位每项限报 ${maxTeams} 队，超过会自动标红。`],
+      ],
+      headerRow: 2,
+      colWidths: [22, ...Array(teamCount).fill(14)],
+      freezeRow: 3,
+      conditionalFormattings: [{
+        sqref: `${firstTeamCol}${firstRelayRow}:${lastTeamCol}${lastRelayRow}`,
+        formula: `AND(${teamSlots}>${maxTeams})`,
+      }],
+    });
+  }
+  return { sheets };
+}
+
+/**
+ * 按左侧选择导出报名表：每个单位一份独立 .xlsx；多份打包为 zip，单份直接下载。
+ * @returns {{ok:boolean, count?:number, fileName?:string, size?:number, files?:string[], reason?:string}}
+ */
+function downloadUnitRegistrationSheets(options = {}) {
+  const units = Array.isArray(options.units) ? options.units : [];
+  if (!units.length) return { ok: false, reason: '没有可导出的单位' };
+  const meet = options.meet || (typeof MeetModel !== 'undefined' ? MeetModel.getCurrentMeet() : null) || {};
+  const events = Array.isArray(options.events)
+    ? options.events
+    : (typeof MeetModel !== 'undefined' ? MeetModel.deriveEventsFromLegacy(meet) : []);
+  const athletes = Array.isArray(meet.athletes) ? meet.athletes : [];
+  const meetPrefix = safeFileName(meet.name || '运动会');
+  const files = units.map(unit => {
+    const workbook = buildUnitRegistrationWorkbook({ meet, unit, events, athletes });
+    return {
+      name: `${meetPrefix}_${safeFileName(unit.name || '参赛单位')}_报名表.xlsx`,
+      data: workbookToXlsx(workbook),
+    };
+  });
+
+  let blob;
+  let fileName;
+  if (files.length === 1) {
+    fileName = files[0].name;
+    blob = new Blob([files[0].data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  } else {
+    fileName = `${meetPrefix}_报名表_${files.length}份.zip`;
+    blob = new Blob([createZip(files)], { type: 'application/zip' });
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  const cleanup = () => {
+    URL.revokeObjectURL(url);
+    if (link.parentNode) link.parentNode.removeChild(link);
+  };
+  if (typeof setTimeout === 'function') setTimeout(cleanup, 10000);
+  else cleanup();
+  return { ok: true, count: files.length, fileName, size: blob.size, files: files.map(file => file.name) };
 }
 
 if (typeof window !== 'undefined') {

@@ -1,0 +1,1446 @@
+/**
+ * 报名管理 · 组别与单位树 + 运动员管理 + 登记表导出/导入
+ *
+ * 挂载在 registration.html 的 #registrationManager 容器。
+ * 数据按当前赛事 id 读写（meet.groups / meet.units / meet.athletes / meet.registrations）。
+ * 所有交互统一事件委托在页面根容器 #app 上，重绘不丢监听；弹窗统一 modalBackdrop/closeModal。
+ */
+'use strict';
+
+(function (global) {
+  'use strict';
+
+  const PAGE_SIZE = 50;
+  let selectedGroup = '';   // ''=全部 | 'group:<id>' | 'unit:<id>'
+  let rosterQuery = '';
+  let currentPage = 1;
+  let selectedAthleteIds = new Set();
+  let treeMenu = null;      // { kind:'group'|'unit', id }
+  let delegated = false;
+  let dataCache = null;
+  let queryTimer = null;
+  let syncTimer = null;
+  let persistedAt = 0;
+  let athleteModal = null; // { editId, events, showAll, selected:Set<normalizedName>, existingRegs:[] }
+
+  function escapeHTML(value) {
+    return String(value ?? '').replace(/[&<>"']/g, char => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[char]);
+  }
+
+  function toast(message, type = 'success') {
+    if (typeof showToast === 'function') showToast(message, type);
+  }
+
+  const UNIT_NAME_KEYS = ['unit', 'unitName', 'team', 'teamName', 'className', 'class', 'schoolClass', 'clazz'];
+
+  function extractUnitName(record) {
+    if (!record || typeof record !== 'object') return '';
+    for (const key of UNIT_NAME_KEYS) {
+      const value = record[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+      if (value && typeof value === 'object' && typeof value.name === 'string' && value.name.trim()) return value.name.trim();
+    }
+    return '';
+  }
+
+  const CN_DIGITS = { 一: '1', 二: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9', 十: '10' };
+
+  /** 单位名称规范化：二年级1班 / 二年级1 / 一年级一班 → 可比较的同一键 */
+  function normalizeUnitName(value) {
+    let text = String(value ?? '').trim().replace(/\s+/g, '');
+    text = text.replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+    text = text.replace(/年级([一二三四五六七八九十])班/, (_, digit) => `年级${CN_DIGITS[digit] || digit}班`);
+    return text.replace(/班$/, '');
+  }
+
+  /** 依据组别名中的年级数字（如「一二年级」→1,2）推断单位所属组别 */
+  function inferGroupId(name, groups) {
+    const match = String(name || '').match(/([一二三四五六1-6])年级/);
+    if (!match) return '';
+    const grade = CN_DIGITS[match[1]] || match[1];
+    for (const group of (groups || [])) {
+      const label = String(group.name || '');
+      const grades = [];
+      for (const ch of label) {
+        if (/[一二三四五六]/.test(ch)) grades.push(CN_DIGITS[ch]);
+        else if (/[1-6]/.test(ch)) grades.push(ch);
+      }
+      if (grades.includes(grade)) return group.id;
+    }
+    return '';
+  }
+
+  /** 按当前赛事的运动员/报名记录自动补全单位字典；仅当前赛事，不混入其它届 */
+  function ensureDiscoveredUnits(meetArg, groupsArg) {
+    const meet = meetArg || MeetModel.getCurrentMeet();
+    if (!meet) return [];
+    const groups = groupsArg || (Array.isArray(meet.groups) ? meet.groups : []);
+    const units = (Array.isArray(meet.units) ? meet.units : []).map(unit => ({ ...unit }));
+    const known = new Set(units.map(unit => normalizeUnitName(unit.name)).filter(Boolean));
+    let added = 0;
+    let updated = 0;
+    units.forEach(unit => {
+      if (!unit.groupId) {
+        const gid = inferGroupId(unit.name, groups);
+        if (gid) { unit.groupId = gid; unit.groupIds = [gid]; updated += 1; }
+      }
+    });
+    const consider = record => {
+      const name = extractUnitName(record);
+      const key = normalizeUnitName(name);
+      if (!key || known.has(key)) return;
+      known.add(key);
+      const gid = inferGroupId(name, groups);
+      units.push({ id: makeId('unit'), name, shortName: name, groupId: gid, groupIds: gid ? [gid] : [] });
+      added += 1;
+    };
+    (Array.isArray(meet.athletes) ? meet.athletes : []).forEach(consider);
+    (Array.isArray(meet.registrations) ? meet.registrations : []).forEach(consider);
+    if (added || updated) {
+      try { persist({ units }); }
+      catch (error) { console.warn('[报名管理] 自动识别单位未写入云端：', error); }
+    }
+    return units;
+  }
+
+  function invalidateCache() { dataCache = null; }
+
+  function getData() {
+    const meet = MeetModel.getCurrentMeet();
+    if (!meet) return { meet: null, groups: [], units: [], athletes: [], registrations: [], regSummary: new Map() };
+    if (dataCache && dataCache.meet === meet) return dataCache;
+    const groups = Array.isArray(meet.groups) ? meet.groups : [];
+    const units = ensureDiscoveredUnits(meet, groups);
+    const athletes = Array.isArray(meet.athletes) ? meet.athletes : [];
+    const registrations = Array.isArray(meet.registrations) ? meet.registrations : [];
+    const regSummary = new Map();
+    registrations.forEach(r => {
+      const entry = regSummary.get(r.athleteId) || { count: 0, names: [] };
+      entry.count += 1;
+      const name = String(r.eventName || '').trim();
+      if (name && !entry.names.includes(name)) entry.names.push(name);
+      regSummary.set(r.athleteId, entry);
+    });
+    dataCache = { meet, groups, units, athletes, registrations, regSummary };
+    return dataCache;
+  }
+
+  function getMeet() { return getData().meet; }
+  function getGroups() { return getData().groups; }
+  function getUnits() { return getData().units; }
+  function getAthletes() { return getData().athletes; }
+  function getRegistrations() { return getData().registrations; }
+  function persist(patch, options = {}) {
+    persistedAt = Date.now();
+    const result = MeetModel.patchCurrent(patch, options);
+    invalidateCache();
+    return result;
+  }
+  function makeId(prefix) { return MeetModel.makeId(prefix); }
+
+  function athleteUnitId(athlete) {
+    if (athlete?.unitId) return String(athlete.unitId);
+    const name = normalizeUnitName(athlete?.unitName || athlete?.className);
+    return name ? (getUnits().find(u => normalizeUnitName(u.name) === name)?.id || '') : '';
+  }
+
+  function athleteGroupId(athlete) {
+    if (athlete?.groupId) return String(athlete.groupId);
+    const unitId = athleteUnitId(athlete);
+    const unit = getUnits().find(u => u.id === unitId);
+    if (unit?.groupId) return String(unit.groupId);
+    return inferGroupId(athlete?.unitName || athlete?.className, getGroups());
+  }
+
+  function unitAthletes(unit) {
+    const target = normalizeUnitName(unit.name);
+    return getAthletes().filter(a => {
+      if (athleteUnitId(a) === unit.id) return true;
+      if (athleteUnitId(a)) return false;
+      const name = normalizeUnitName(a.unitName || a.className);
+      return Boolean(target && name === target);
+    });
+  }
+
+  function groupAthletes(group) {
+    const unitIds = new Set(getUnits().filter(u => u.groupId === group.id).map(u => u.id));
+    const unitKeys = new Set(getUnits().filter(u => u.groupId === group.id).map(u => normalizeUnitName(u.name)));
+    return getAthletes().filter(a =>
+      athleteGroupId(a) === group.id
+      || unitIds.has(athleteUnitId(a))
+      || unitKeys.has(normalizeUnitName(a.className))
+      || unitKeys.has(normalizeUnitName(a.unitName)));
+  }
+
+  function matchesSelection(athlete) {
+    if (!selectedGroup) return true;
+    if (selectedGroup.startsWith('group:')) {
+      const gid = selectedGroup.slice(6);
+      return athleteGroupId(athlete) === gid
+        || getUnits().some(u => u.groupId === gid && u.id === athleteUnitId(athlete));
+    }
+    if (selectedGroup.startsWith('unit:')) {
+      const uid = selectedGroup.slice(5);
+      const unit = getUnits().find(u => u.id === uid);
+      const key = unit ? normalizeUnitName(unit.name) : '';
+      return athleteUnitId(athlete) === uid
+        || Boolean(key && (normalizeUnitName(athlete.className) === key || normalizeUnitName(athlete.unitName) === key));
+    }
+    return true;
+  }
+
+  function currentNodeAthletes() { return getAthletes().filter(matchesSelection); }
+
+  function currentNodeLabel() {
+    if (!selectedGroup) return '全部运动员';
+    if (selectedGroup.startsWith('group:')) {
+      return getGroups().find(g => g.id === selectedGroup.slice(6))?.name || '全部运动员';
+    }
+    if (selectedGroup.startsWith('unit:')) {
+      return getUnits().find(u => u.id === selectedGroup.slice(5))?.name || '全部运动员';
+    }
+    return '全部运动员';
+  }
+
+  function filteredAthletes() {
+    const q = rosterQuery.trim().toLowerCase();
+    return currentNodeAthletes().filter(athlete => {
+      if (!q) return true;
+      const group = getGroups().find(g => g.id === athleteGroupId(athlete));
+      return [athlete.name, athlete.className, athlete.studentNo, athlete.unitName, athlete.bib, group?.name]
+        .some(value => String(value || '').toLowerCase().includes(q));
+    });
+  }
+
+  function athleteRegSummary(athlete) {
+    return getData().regSummary.get(athlete.id) || { count: 0, names: [] };
+  }
+
+  function genderLabel(athlete) {
+    const gender = athlete?.gender === 'male' ? '男' : athlete?.gender === 'female' ? '女' : '未填';
+    const group = getGroups().find(g => g.id === athleteGroupId(athlete));
+    return group ? `${gender} · ${group.name}` : gender;
+  }
+
+  function ensureTreeMenuRoot() {
+    let root = document.getElementById('regTreeMenuRoot');
+    if (!root) {
+      root = document.createElement('div');
+      root.id = 'regTreeMenuRoot';
+      (document.getElementById('app') || document.body).appendChild(root);
+    }
+    return root;
+  }
+
+  function closeTreeMenu() {
+    if (!treeMenu) return;
+    treeMenu = null;
+    const root = document.getElementById('regTreeMenuRoot');
+    if (root) root.innerHTML = '';
+  }
+
+  function renderTreeMenu() {
+    const root = ensureTreeMenuRoot();
+    if (!treeMenu) { root.innerHTML = ''; return; }
+    const isGroup = treeMenu.kind === 'group';
+    const label = isGroup ? '组别' : '单位';
+    const id = escapeHTML(treeMenu.id);
+    root.innerHTML = `<div class="reg-tree-menu" data-action="tree-menu-box"
+      style="left:${Math.round(treeMenu.x)}px;top:${Math.round(treeMenu.y)}px">
+      <button type="button" data-action="tree-edit" data-kind="${treeMenu.kind}" data-id="${id}">✎ 编辑${label}</button>
+      <button type="button" class="is-danger" data-action="tree-delete" data-kind="${treeMenu.kind}" data-id="${id}">🗑 删除${label}</button>
+    </div>`;
+  }
+
+  function openTreeMenu(button) {
+    const rect = button.getBoundingClientRect();
+    const menuWidth = 148;
+    const menuHeight = 84;
+    const gap = 6;
+    let left = rect.right - menuWidth;
+    let top = rect.bottom + gap;
+    if (left < 8) left = rect.left;
+    if (top + menuHeight > window.innerHeight - 8) top = rect.top - menuHeight - gap;
+    left = Math.max(8, Math.min(left, window.innerWidth - menuWidth - 8));
+    top = Math.max(8, Math.min(top, window.innerHeight - menuHeight - 8));
+    treeMenu = { kind: button.getAttribute('data-kind'), id: button.getAttribute('data-id'), x: left, y: top };
+    renderTreeMenu();
+  }
+
+  function render() {
+    const root = document.getElementById('registrationManager');
+    if (!root) return;
+    const groups = getGroups();
+    const units = getUnits();
+    const allAthletes = getAthletes();
+    const nodeAthletes = currentNodeAthletes();
+    const { all: filteredAll, rows: athletes } = pageRows();
+    const orphanUnits = units.filter(u => !u.groupId || !groups.some(g => g.id === u.groupId));
+
+    root.innerHTML = `
+      <section class="reg-manager-card">
+        <div class="reg-top-toolbar">
+          <div class="reg-top-title">
+            <h1>报名管理</h1>
+            <span class="reg-top-sub">${escapeHTML(getMeet()?.name || '赛事')} · ${allAthletes.length} 名运动员</span>
+          </div>
+          <div class="reg-top-actions">
+            <button class="btn btn-secondary" type="button" data-action="import-roster">导入名单</button>
+            <button class="btn btn-primary" type="button" data-action="export-sheet">导出登记表</button>
+            <button class="btn btn-secondary" type="button" data-action="import-sheet">导入登记表</button>
+            <input id="rosterImportFile" type="file" accept=".csv,.xlsx,.xls" hidden data-action="roster-input">
+            <input id="registrationSheetFile" type="file" accept=".csv,.xlsx,.xls" hidden data-action="sheet-input">
+          </div>
+        </div>
+        <div class="reg-two-col">
+          <aside class="reg-tree-panel">
+            <div class="reg-tree-head">组别与单位</div>
+            <div class="reg-tree-scroll">
+              <div class="reg-tree-row">
+                <button type="button" class="reg-tree-item${!selectedGroup ? ' active' : ''}" data-action="select" data-value="">全部<span class="reg-tree-count">${allAthletes.length}</span></button>
+              </div>
+              ${groups.map(group => {
+                const groupUnits = units.filter(u => u.groupId === group.id);
+                const count = groupAthletes(group).length;
+                return `<div class="reg-tree-group">
+                  <div class="reg-tree-row">
+                    <button type="button" class="reg-tree-item${selectedGroup === 'group:' + group.id ? ' active' : ''}"
+                      data-action="select" data-value="group:${escapeHTML(group.id)}">
+                      <span class="reg-tree-icon">📁</span>${escapeHTML(group.name)}<span class="reg-tree-count">${count}</span></button>
+                    <button type="button" class="reg-tree-more" title="更多操作" aria-label="更多操作"
+                      data-action="tree-more" data-kind="group" data-id="${escapeHTML(group.id)}">⋯</button>
+                  </div>
+                  ${groupUnits.map(unit => unitRowHTML(unit, false)).join('')}
+                </div>`;
+              }).join('')}
+              ${orphanUnits.map(unit => unitRowHTML(unit, true)).join('')}
+              ${!groups.length && !units.length ? '<p class="meet-muted reg-tree-empty">尚未建组别/单位</p>' : ''}
+            </div>
+            <div class="reg-tree-footer">
+              <button class="btn btn-secondary btn-sm" type="button" data-action="add-group">＋ 添加组别</button>
+              <button class="btn btn-secondary btn-sm" type="button" data-action="add-unit">＋ 添加单位</button>
+            </div>
+          </aside>
+          <div class="reg-athlete-panel">
+            <div class="reg-panel-head">
+              <div class="reg-panel-title">
+                <h2>${escapeHTML(currentNodeLabel())}</h2>
+                <span class="reg-panel-count">${nodeAthletes.length} 人</span>
+              </div>
+              <div class="reg-panel-actions">
+                <input class="meet-search reg-athlete-search" type="search" placeholder="搜索姓名 / 班级 / 学号 / 号码"
+                  value="${escapeHTML(rosterQuery)}" data-action="roster-query" aria-label="搜索运动员">
+                <select class="reg-batch-group-select" data-action="batch-group-select" aria-label="调整组别">
+                  <option value="">调整组别…</option>
+                  ${groups.map(g => `<option value="${escapeHTML(g.id)}">${escapeHTML(g.name)}</option>`).join('')}
+                </select>
+                <button class="btn btn-secondary btn-sm" type="button" data-action="batch-set-group" ${selectedAthleteIds.size ? '' : 'disabled'}>应用</button>
+                <button class="btn btn-danger-soft btn-sm" type="button" data-action="batch-delete" ${selectedAthleteIds.size ? '' : 'disabled'}>删除</button>
+                <button class="btn btn-primary btn-sm" type="button" data-action="add-athlete">＋ 添加运动员</button>
+              </div>
+            </div>
+            <div class="reg-table-wrap">
+              <table class="meet-table reg-athlete-table">
+                <thead><tr>
+                  <th class="reg-col-check"><input type="checkbox" class="meet-checkbox" data-action="select-all-athletes"
+                    aria-label="全选" ${athletes.length && athletes.every(a => selectedAthleteIds.has(a.id)) ? 'checked' : ''}></th>
+                  <th>号码</th><th>姓名</th><th>参赛类别/性别</th><th>参赛单位</th><th>班级</th><th>学号</th><th>报名项数/摘要</th><th class="reg-col-ops">操作</th>
+                </tr></thead>
+                <tbody>${athleteRowsHTML(athletes)}</tbody>
+              </table>
+              <div class="reg-pagination" data-role="pagination">${paginationHTML(filteredAll.length)}</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  function athleteRowsHTML(rows) {
+    if (!rows.length) return '<tr><td colspan="9" class="meet-empty-row">暂无运动员，可点「＋ 添加运动员」或「导入名单」</td></tr>';
+    return rows.map(a => {
+      const summary = athleteRegSummary(a);
+      const aid = escapeHTML(a.id);
+      return `<tr>
+        <td class="reg-col-check"><input type="checkbox" class="meet-checkbox" data-action="athlete-select"
+          data-id="${aid}" ${selectedAthleteIds.has(a.id) ? 'checked' : ''} aria-label="选择 ${escapeHTML(a.name)}"></td>
+        <td>${escapeHTML(a.bib || a.bibNo || a.number || '—')}</td>
+        <td><strong>${escapeHTML(a.name)}</strong></td>
+        <td>${escapeHTML(genderLabel(a))}</td>
+        <td>${escapeHTML(unitNameOf(a) || '—')}</td>
+        <td>${escapeHTML(a.className || '—')}</td>
+        <td>${escapeHTML(a.studentNo || '—')}</td>
+        <td title="${escapeHTML(summary.names.join('、'))}">${summary.count ? `${summary.count} 项 · ${escapeHTML(summary.names.slice(0, 2).join('、'))}${summary.names.length > 2 ? '…' : ''}` : '—'}</td>
+        <td class="reg-col-ops">
+          <button class="meet-icon-btn" type="button" data-action="edit-athlete" data-id="${aid}" title="编辑" aria-label="编辑">✏️</button>
+          <button class="meet-icon-btn is-danger" type="button" data-action="delete-athlete" data-id="${aid}" title="删除" aria-label="删除">🗑️</button>
+        </td>
+      </tr>`;
+    }).join('');
+  }
+
+  function paginationHTML(total) {
+    const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    currentPage = Math.max(1, Math.min(currentPage, pageCount));
+    if (total <= PAGE_SIZE) return total ? `<span class="reg-page-info">共 ${total} 人</span>` : '';
+    return `<span class="reg-page-info">共 ${total} 人 · 第 ${currentPage}/${pageCount} 页</span>
+      <div class="reg-page-btns">
+        <button class="btn btn-sm btn-secondary" type="button" data-action="page-prev" ${currentPage <= 1 ? 'disabled' : ''}>上一页</button>
+        <button class="btn btn-sm btn-secondary" type="button" data-action="page-next" ${currentPage >= pageCount ? 'disabled' : ''}>下一页</button>
+      </div>`;
+  }
+
+  function pageRows() {
+    const all = filteredAthletes();
+    return { all, rows: all.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE) };
+  }
+
+  /** 仅替换右侧 tbody + 分页条，不重建左侧树与整张表 */
+  function renderTableBody() {
+    const wrap = document.querySelector('#registrationManager .reg-table-wrap');
+    if (!wrap) { render(); return; }
+    const tbody = wrap.querySelector('.reg-athlete-table tbody');
+    const pager = wrap.querySelector('[data-role="pagination"]');
+    const allCheck = wrap.querySelector('[data-action="select-all-athletes"]');
+    const title = document.querySelector('#registrationManager .reg-panel-title h2');
+    const count = document.querySelector('#registrationManager .reg-panel-count');
+    const { all, rows } = pageRows();
+    if (title) title.textContent = currentNodeLabel();
+    if (count) count.textContent = `${currentNodeAthletes().length} 人`;
+    if (tbody) tbody.innerHTML = athleteRowsHTML(rows);
+    if (pager) pager.innerHTML = paginationHTML(all.length);
+    if (allCheck) allCheck.checked = Boolean(rows.length && rows.every(a => selectedAthleteIds.has(a.id)));
+    const batchGroup = document.querySelector('#registrationManager [data-action="batch-set-group"]');
+    const batchDelete = document.querySelector('#registrationManager [data-action="batch-delete"]');
+    if (batchGroup) batchGroup.disabled = !selectedAthleteIds.size;
+    if (batchDelete) batchDelete.disabled = !selectedAthleteIds.size;
+  }
+
+  /** 切换节点时只更新树的 active 高亮，不重建整棵树 */
+  function updateTreeActive() {
+    document.querySelectorAll('#registrationManager .reg-tree-item').forEach(item => {
+      item.classList.toggle('active', (item.getAttribute('data-value') || '') === selectedGroup);
+    });
+  }
+
+  function unitRowHTML(unit, isOrphan) {
+    const uid = escapeHTML(unit.id);
+    const count = unitAthletes(unit).length;
+    return `<div class="reg-tree-row${isOrphan ? '' : ' reg-tree-sub'}">
+      <button type="button" class="reg-tree-item${selectedGroup === 'unit:' + unit.id ? ' active' : ''}"
+        data-action="select" data-value="unit:${uid}">
+        <span class="reg-tree-icon">🏫</span>${escapeHTML(unit.name)}<span class="reg-tree-count">${count}</span></button>
+      <button type="button" class="reg-tree-more" title="更多操作" aria-label="更多操作"
+        data-action="tree-more" data-kind="unit" data-id="${uid}">⋯</button>
+    </div>`;
+  }
+
+  function select(value) {
+    selectedGroup = value;
+    currentPage = 1;
+    closeTreeMenu();
+    updateTreeActive();
+    renderTableBody();
+  }
+  function setQuery(value) {
+    rosterQuery = value;
+    currentPage = 1;
+    renderTableBody();
+  }
+  function closeModal() {
+    athleteModal = null;
+    const root = document.getElementById('registrationManagerModalRoot');
+    if (root) root.innerHTML = '';
+  }
+
+  function ensureModalRoot() {
+    let root = document.getElementById('registrationManagerModalRoot');
+    if (!root) {
+      root = document.createElement('div');
+      root.id = 'registrationManagerModalRoot';
+      (document.getElementById('app') || document.body).appendChild(root);
+    }
+    return root;
+  }
+
+  function modalBackdrop(content) {
+    ensureModalRoot().innerHTML = `
+      <div class="meet-modal-backdrop" data-action="modal-backdrop">
+        <div class="meet-modal" role="dialog" aria-modal="true">${content}</div>
+      </div>`;
+  }
+
+  function openGroupModal(id = '') {
+    const group = getGroups().find(g => g.id === id);
+    modalBackdrop(`
+      <div class="meet-modal-header"><h2>${group ? '编辑组别' : '添加组别'}</h2>
+        <button class="meet-modal-close" type="button" data-action="close-modal" aria-label="关闭">✕</button></div>
+      <form class="meet-modal-body" data-action="group-form">
+        <input type="hidden" id="regGroupEditId" value="${escapeHTML(id)}">
+        <label class="meet-field"><span>组别名称 <em>*</em></span>
+          <input id="regGroupName" type="text" required maxlength="30" value="${escapeHTML(group?.name || '')}" placeholder="如：一二年级 / 高年级组"></label>
+        <div class="meet-modal-footer">
+          <button class="btn btn-secondary" type="button" data-action="close-modal">取消</button>
+          <button class="btn btn-primary" type="submit">保存</button>
+        </div>
+      </form>`);
+    window.setTimeout(() => document.getElementById('regGroupName')?.focus(), 30);
+  }
+
+  function submitGroup(event) {
+    event.preventDefault();
+    const id = document.getElementById('regGroupEditId')?.value || '';
+    const name = document.getElementById('regGroupName').value.trim();
+    if (!name) { toast('请填写组别名称', 'error'); return; }
+    const groups = getGroups();
+    if (groups.some(g => g.name === name && g.id !== id)) { toast(`组别「${name}」已存在`, 'error'); return; }
+    const next = id ? groups.map(g => g.id === id ? { ...g, name } : g)
+      : [...groups, { id: makeId('grp'), name }];
+    persist({ groups: next });
+    closeModal(); render();
+    toast(id ? '组别已更新' : `已添加组别「${name}」`);
+  }
+
+  function deleteGroup(id) {
+    const group = getGroups().find(g => g.id === id);
+    if (!group) return;
+    if (!window.confirm(`确定删除组别「${group.name}」吗？组内单位与运动员会保留（变为未分组）。`)) return;
+    persist({
+      groups: getGroups().filter(g => g.id !== id),
+      units: getUnits().map(u => u.groupId === id ? { ...u, groupId: '' } : u),
+      athletes: getAthletes().map(a => athleteGroupId(a) === id ? { ...a, groupId: '' } : a),
+    });
+    if (selectedGroup === 'group:' + id) selectedGroup = '';
+    closeTreeMenu(); render();
+    toast('组别已删除');
+  }
+
+  function unitGroupIds(unit) {
+    if (Array.isArray(unit?.groupIds)) return unit.groupIds.filter(Boolean).map(String);
+    return unit?.groupId ? [String(unit.groupId)] : [];
+  }
+
+  function openUnitModal(id = '') {
+    const unit = getUnits().find(u => u.id === id);
+    const groups = getGroups();
+    const selectedIds = new Set(unitGroupIds(unit));
+    if (unit && !selectedIds.size) {
+      const inferred = inferGroupId(unit.name, groups);
+      if (inferred) selectedIds.add(inferred);
+    }
+    modalBackdrop(`
+      <div class="meet-modal-header"><h2>${unit ? '编辑单位' : '添加单位'}</h2>
+        <button class="meet-modal-close" type="button" data-action="close-modal" aria-label="关闭">✕</button></div>
+      <form class="meet-modal-body" data-action="unit-form">
+        <input type="hidden" id="regUnitEditId" value="${escapeHTML(id)}">
+        <label class="meet-field"><span>名称 <em>*</em></span>
+          <input id="regUnitName" type="text" required maxlength="40" value="${escapeHTML(unit?.name || '')}" placeholder="如：一年级一班"></label>
+        <label class="meet-field"><span>简称（用于秩序册）</span>
+          <input id="regUnitShortName" type="text" maxlength="20" value="${escapeHTML(unit?.shortName || '')}" placeholder="留空默认使用单位名称"></label>
+        <div class="meet-field"><span>组别（可多选）</span>
+          <div class="reg-group-checks">
+            ${groups.length ? groups.map(g => `<label class="reg-group-check"><input type="checkbox" name="regUnitGroups" value="${escapeHTML(g.id)}"${selectedIds.has(String(g.id)) ? ' checked' : ''}><span>${escapeHTML(g.name)}</span></label>`).join('')
+              : '<span class="meet-muted">尚未创建组别，可在「添加组别」中建立</span>'}
+          </div></div>
+        <div class="meet-modal-footer">
+          <button class="btn btn-secondary" type="button" data-action="close-modal">取消</button>
+          <button class="btn btn-primary" type="submit">保存</button>
+        </div>
+      </form>`);
+    window.setTimeout(() => document.getElementById('regUnitName')?.focus(), 30);
+  }
+
+  function submitUnit(event) {
+    event.preventDefault();
+    const id = document.getElementById('regUnitEditId')?.value || '';
+    const name = document.getElementById('regUnitName').value.trim();
+    const shortName = document.getElementById('regUnitShortName').value.trim() || name;
+    const groupIds = [...document.querySelectorAll('input[name="regUnitGroups"]:checked')].map(input => input.value);
+    const groupId = groupIds[0] || '';
+    if (!name) { toast('请填写单位名称', 'error'); return; }
+    const units = getUnits();
+    const old = id ? units.find(u => u.id === id) : null;
+    const oldKey = old ? normalizeUnitName(old.name) : '';
+    if (units.some(u => normalizeUnitName(u.name) === normalizeUnitName(name) && u.id !== id)) {
+      toast(`单位「${name}」已存在`, 'error'); return;
+    }
+    const updated = { ...(old || {}), id: id || makeId('unit'), name, shortName, groupId, groupIds };
+    const next = id ? units.map(u => u.id === id ? updated : u) : [...units, updated];
+    const patch = { units: next };
+    if (old) {
+      const nextKey = normalizeUnitName(name);
+      patch.athletes = getAthletes().map(a => {
+        if (athleteUnitId(a) !== id && !(oldKey && (normalizeUnitName(a.className) === oldKey || normalizeUnitName(a.unitName) === oldKey))) return a;
+        return {
+          ...a,
+          unitId: id,
+          unitName: name,
+          className: oldKey && normalizeUnitName(a.className) === oldKey ? name : a.className,
+          groupId,
+        };
+      });
+    }
+    persist(patch);
+    closeModal(); render();
+    toast(id ? '单位已更新' : `已添加单位「${name}」`);
+  }
+
+  function deleteUnit(id) {
+    const units = getUnits();
+    const unit = units.find(u => u.id === id);
+    if (!unit) return;
+    const members = unitAthletes(unit).length;
+    const confirmText = members
+      ? `确定删除单位「${unit.name}」吗？该单位下有 ${members} 名运动员，删除后运动员会保留并标记为未分配单位。`
+      : `确定删除空单位「${unit.name}」吗？`;
+    if (!window.confirm(confirmText)) return;
+    const oldKey = normalizeUnitName(unit.name);
+    persist({
+      units: units.filter(u => u.id !== id),
+      athletes: getAthletes().map(a => athleteUnitId(a) === id
+        ? { ...a, unitId: '', unitName: '', className: oldKey && normalizeUnitName(a.className) === oldKey ? '' : a.className, groupId: '' }
+        : a),
+    });
+    if (selectedGroup === 'unit:' + id) selectedGroup = '';
+    closeTreeMenu(); render();
+    toast(`单位已删除${members ? `，${members} 名运动员已转为未分配` : ''}`);
+  }
+
+  /** 从当前赛事【项目设置】读取项目列表（绝不写死或使用旧模板固定项目） */
+  function getEventOptions() {
+    const meet = getMeet();
+    if (!meet) return [];
+    const source = Array.isArray(meet.events) && meet.events.length
+      ? meet.events
+      : (typeof MeetModel.deriveEventsFromLegacy === 'function' ? MeetModel.deriveEventsFromLegacy(meet) : []);
+    return source.map(item => {
+      const raw = typeof item === 'string' ? { name: item } : (item || {});
+      const name = String(raw.name || raw.projectName || raw.eventName || '').trim();
+      if (!name) return null;
+      const isTeam = raw.participation === 'team' || raw.isTeamEvent === true || raw.isTeam === true
+        || /接力|团体|4\s*[x×]\s*100/i.test(name);
+      return {
+        id: String(raw.id || raw.projectId || name),
+        name,
+        displayName: String(raw.displayName || name),
+        type: raw.type === 'field' || raw.eventType === 'field' ? 'field' : 'track',
+        participation: isTeam ? 'team' : 'individual',
+        gender: MeetModel.normalizeGenderGroup(raw.gender || 'both'),
+        group: String(raw.group || ''),
+      };
+    }).filter(Boolean);
+  }
+
+  function projectMatchesGender(event, gender) {
+    if (gender !== 'male' && gender !== 'female') return true;
+    const eventGender = MeetModel.normalizeGenderGroup(event.gender);
+    return eventGender === 'mixed' || eventGender === gender;
+  }
+
+  /** 兼容旧报名结构：projectId / projectName / eventName / events 数组 / 纯字符串（与项目设置同源） */
+  function normalizeRegistrationProject(reg, events = []) {
+    return MeetModel.normalizeRegistrationProject(reg, events);
+  }
+
+  function eventKeyOf(name) { return MeetModel.eventKeyOf(name); }
+
+  function athletePersonalLimit() {
+    const raw = getMeet()?.rules?.maxEventsPerPerson;
+    const num = Number(raw);
+    return Number.isFinite(num) && num > 0 ? Math.floor(num) : 2;
+  }
+
+  /** 渲染运动员弹窗内的【报名项目】勾选区：所有已有报名（含隐藏/已删除）均可见可取消 */
+  function renderAthleteEventPicker() {
+    const box = document.getElementById('regAthleteEventsBox');
+    if (!box || !athleteModal) return;
+    const gender = document.getElementById('regAthleteGender')?.value || '';
+    const showAll = Boolean(document.getElementById('regAthleteShowAllEvents')?.checked);
+    athleteModal.showAll = showAll;
+    const visible = athleteModal.events.filter(event => showAll || projectMatchesGender(event, gender));
+    const groups = new Map();
+    visible.forEach(event => {
+      const groupName = event.group || (event.type === 'field' ? '田赛' : '径赛');
+      if (!groups.has(groupName)) groups.set(groupName, []);
+      groups.get(groupName).push(event);
+    });
+    const selected = athleteModal.selected;
+    const selectedNames = athleteModal.selectedNames || new Map();
+    const visibleKeys = new Set(visible.map(ev => eventKeyOf(ev.name)));
+    const validKeys = new Set(athleteModal.events.map(ev => eventKeyOf(ev.name)));
+    const checkboxHTML = (name, key, isTeam, title) => `
+      <label class="reg-event-check${isTeam ? ' is-team' : ''}" title="${escapeHTML(title)}">
+        <input type="checkbox" name="regAthleteProjects" value="${escapeHTML(name)}"
+          data-action="athlete-event-toggle" data-key="${escapeHTML(key)}" data-team="${isTeam ? '1' : '0'}"${selected.has(key) ? ' checked' : ''}${isTeam ? ' disabled' : ''}>
+        <span>${escapeHTML(name)}${isTeam ? '（队伍）' : ''}</span>
+        ${isTeam ? '<em class="reg-event-badge">仅单位报名</em>' : ''}
+      </label>`;
+    const genderLabel = value => {
+      const group = MeetModel.normalizeGenderGroup(value);
+      return group === 'female' ? '女子' : group === 'mixed' ? '混合' : '男子';
+    };
+    // 因性别筛选被隐藏、但已报名的有效项目：也显示且可取消
+    const hiddenRegistered = athleteModal.events.filter(event =>
+      !visibleKeys.has(eventKeyOf(event.name)) && selected.has(eventKeyOf(event.name)));
+    // 已报名但项目设置中已删除的项目：保留为「已删除项目」标签，允许取消
+    const orphanSelected = [...selected].filter(key => !validKeys.has(key));
+    box.innerHTML = `
+      <div class="reg-event-toolbar">
+        <label class="reg-group-check"><input id="regAthleteShowAllEvents" type="checkbox" data-action="toggle-all-projects"${showAll ? ' checked' : ''}>
+          <span>查看全部项目</span></label>
+        <span class="meet-muted" id="regAthleteEventCounter"></span>
+      </div>
+      ${groups.size ? [...groups.entries()].map(([groupName, list]) => `
+        <div class="reg-event-group">
+          <div class="reg-event-group-title">${escapeHTML(groupName)}</div>
+          <div class="reg-event-grid">
+            ${list.map(event => checkboxHTML(event.displayName || event.name, eventKeyOf(event.name),
+              event.participation === 'team', event.participation === 'team'
+                ? '团队/接力项目仅单位报名，个人不可勾选'
+                : `${event.type === 'field' ? '田赛' : '径赛'} · ${genderLabel(event.gender)}`)).join('')}
+          </div>
+        </div>`).join('') : '<p class="meet-muted">当前赛事尚未设置项目，请先在「项目设置」中添加。</p>'}
+      ${hiddenRegistered.length ? `
+        <div class="reg-event-group reg-event-group-extra">
+          <div class="reg-event-group-title">已报名 · 当前性别筛选未显示（可取消勾选）</div>
+          <div class="reg-event-grid">${hiddenRegistered.map(event =>
+            checkboxHTML(event.displayName || event.name, eventKeyOf(event.name),
+              event.participation === 'team', '已报名项目')).join('')}</div>
+        </div>` : ''}
+      ${orphanSelected.length ? `
+        <div class="reg-event-group reg-event-group-extra">
+          <div class="reg-event-group-title">已报名 · 已删除项目（取消勾选后保存即移除）</div>
+          <div class="reg-event-grid">${orphanSelected.map(key => {
+            const name = selectedNames.get(key) || key;
+            return `<label class="reg-event-check is-orphan" title="该项目已从项目设置中删除，取消勾选后保存将移除报名">
+              <input type="checkbox" name="regAthleteProjects" value="${escapeHTML(name)}"
+                data-action="athlete-event-toggle" data-key="${escapeHTML(key)}" data-team="0" checked>
+              <span>${escapeHTML(name)}</span>
+              <em class="reg-event-badge">已删除项目</em>
+            </label>`;
+          }).join('')}</div>
+        </div>` : ''}
+    `;
+    const counterEl = document.getElementById('regAthleteEventCounter');
+    if (counterEl) counterEl.textContent = `已选 ${selected.size} 项 · 每人限报 ${athletePersonalLimit()} 项（仅统计有效个人项目）`;
+  }
+
+  function toggleAthleteProject(input) {
+    if (!athleteModal || input.dataset.team === '1') { if (input) input.checked = false; return; }
+    const name = input.value;
+    const key = eventKeyOf(input.dataset?.key || name);
+    const selected = athleteModal.selected;
+    if (input.checked) {
+      const limit = athletePersonalLimit();
+      const validKeys = new Set(athleteModal.events.map(e => eventKeyOf(e.name)));
+      const existingPersonal = [...selected].filter(item => {
+        if (!validKeys.has(item)) return false;  // 已删除项目不占个人名额
+        const event = athleteModal.events.find(e => eventKeyOf(e.name) === item);
+        return !event || event.participation !== 'team';
+      });
+      if (existingPersonal.length >= limit) {
+        input.checked = false;
+        const names = existingPersonal.map(item => athleteModal.selectedNames?.get(item) || item);
+        toast(`每人限报 ${limit} 项个人项目（已选：${names.join('、')}），请先取消一项再勾选「${name}」`, 'error');
+        return;
+      }
+      selected.add(key);
+      athleteModal.selectedNames.set(key, name);
+    } else {
+      selected.delete(key);
+    }
+    renderAthleteEventPicker();
+  }
+
+  function openAthleteModal(id = '') {
+    const athlete = getAthletes().find(a => a.id === id);
+    const groups = getGroups();
+    const units = getUnits();
+    const events = getEventOptions();
+    const existingRegs = id ? getRegistrations().filter(r => r.athleteId === id) : [];
+    const selected = new Set();
+    const selectedNames = new Map();
+    existingRegs.forEach(reg => {
+      const name = normalizeRegistrationProject(reg, events).name;
+      if (!name) return;
+      selected.add(eventKeyOf(name));
+      selectedNames.set(eventKeyOf(name), name);
+    });
+    athleteModal = { editId: id || '', events, showAll: false, selected, selectedNames, existingRegs };
+    modalBackdrop(`
+      <div class="meet-modal-header"><h2>${athlete ? '编辑运动员' : '添加运动员'}</h2>
+        <button class="meet-modal-close" type="button" data-action="close-modal" aria-label="关闭">✕</button></div>
+      <form class="meet-modal-body" data-action="athlete-form">
+        <input type="hidden" id="regAthleteEditId" value="${escapeHTML(id)}">
+        <div class="meet-field-row">
+          <label class="meet-field"><span>姓名 <em>*</em></span>
+            <input id="regAthleteName" type="text" required maxlength="30" value="${escapeHTML(athlete?.name || '')}"></label>
+          <label class="meet-field"><span>性别/参赛类别</span>
+            <select id="regAthleteGender" data-action="sync-gender">
+              <option value="">未填</option>
+              <option value="male"${athlete?.gender === 'male' ? ' selected' : ''}>男</option>
+              <option value="female"${athlete?.gender === 'female' ? ' selected' : ''}>女</option>
+            </select></label>
+        </div>
+        <div class="meet-field-row">
+          <label class="meet-field"><span>参赛单位</span>
+            <select id="regAthleteUnit" data-action="sync-unit">
+              <option value="">不指定</option>
+              ${units.map(u => `<option value="${escapeHTML(u.id)}"${athleteUnitId(athlete) === u.id ? ' selected' : ''}>${escapeHTML(u.name)}</option>`).join('')}
+            </select></label>
+          <label class="meet-field"><span>班级</span>
+            <input id="regAthleteClass" type="text" maxlength="40" value="${escapeHTML(athlete?.className || '')}" placeholder="如：一年级一班"></label>
+        </div>
+        <div class="meet-field-row">
+          <label class="meet-field"><span>学号</span>
+            <input id="regAthleteNo" type="text" maxlength="40" value="${escapeHTML(athlete?.studentNo || '')}"></label>
+          <label class="meet-field"><span>号码</span>
+            <input id="regAthleteBib" type="text" maxlength="20" value="${escapeHTML(athlete?.bib || athlete?.bibNo || '')}"></label>
+        </div>
+        <label class="meet-field"><span>组别</span>
+          <select id="regAthleteGroup"><option value="">未分组</option>
+            ${groups.map(g => `<option value="${escapeHTML(g.id)}"${athleteGroupId(athlete) === g.id ? ' selected' : ''}>${escapeHTML(g.name)}</option>`).join('')}
+          </select></label>
+        <div class="reg-event-picker">
+          <div class="reg-event-picker-title">报名项目 <span class="meet-muted">来自当前赛事「项目设置」，按性别过滤</span></div>
+          <div id="regAthleteEventsBox"></div>
+        </div>
+        <div class="meet-modal-footer">
+          <button class="btn btn-secondary" type="button" data-action="close-modal">取消</button>
+          <button class="btn btn-primary" type="submit">保存</button>
+        </div>
+      </form>`);
+    renderAthleteEventPicker();
+    window.setTimeout(() => document.getElementById('regAthleteName')?.focus(), 30);
+  }
+
+  function syncUnitToClass() {
+    const unitId = document.getElementById('regAthleteUnit')?.value || '';
+    const unit = getUnits().find(u => u.id === unitId);
+    const classInput = document.getElementById('regAthleteClass');
+    const groupSelect = document.getElementById('regAthleteGroup');
+    if (unit && classInput && !classInput.value.trim()) classInput.value = unit.name;
+    if (unit?.groupId && groupSelect) groupSelect.value = unit.groupId;
+  }
+
+  function submitAthlete(event) {
+    event.preventDefault();
+    const id = athleteModal?.editId || document.getElementById('regAthleteEditId')?.value || '';
+    const name = document.getElementById('regAthleteName').value.trim();
+    if (!name) { toast('请填写运动员姓名', 'error'); return; }
+    const unitId = document.getElementById('regAthleteUnit').value;
+    const unit = getUnits().find(u => u.id === unitId);
+    const gender = document.getElementById('regAthleteGender').value || '';
+    const record = {
+      id: id || makeId('ath'),
+      name,
+      gender,
+      unitId,
+      unitName: unit?.name || '',
+      className: document.getElementById('regAthleteClass').value.trim() || unit?.name || '',
+      studentNo: document.getElementById('regAthleteNo').value.trim(),
+      bib: document.getElementById('regAthleteBib').value.trim(),
+      groupId: document.getElementById('regAthleteGroup').value || unit?.groupId || '',
+    };
+    const athletes = getAthletes();
+    const nextAthletes = id ? athletes.map(a => a.id === id ? { ...a, ...record } : a) : [...athletes, record];
+
+    // 勾选区是唯一真相源：取消勾选的旧报名（含已删除/性别隐藏项目）一律从报名记录中移除
+    const allEvents = athleteModal?.events || getEventOptions();
+    const eventByKey = new Map(allEvents.map(ev => [eventKeyOf(ev.name), ev]));
+    const existingRegs = athleteModal?.existingRegs || (id ? getRegistrations().filter(r => r.athleteId === id) : []);
+    const selected = new Set(athleteModal?.selected || []);
+    const selectedNames = athleteModal?.selectedNames || new Map();
+    /** 统一字段名与性别值：兼容旧 projectId / projectName / events 数组结构，不丢原记录 id 与扩展字段 */
+    const toUnifiedReg = (reg, parsed, key) => {
+      const event = parsed?.event || null;
+      const name = parsed?.name || selectedNames.get(key) || key;
+      const rawGender = event?.gender && event.gender !== 'mixed'
+        ? event.gender : (gender || reg?.genderGroup || 'mixed');
+      return {
+        ...reg,
+        eventName: name,
+        projectName: name,
+        projectId: event?.id || reg?.projectId || '',
+        eventType: event?.type || reg?.eventType || '',
+        genderGroup: MeetModel.normalizeGenderGroup(rawGender),
+        isTeamEvent: parsed?.isTeam ?? (reg?.isTeamEvent === true),
+      };
+    };
+    const keptByKey = new Map();
+    existingRegs.forEach(reg => {
+      const parsed = normalizeRegistrationProject(reg, allEvents);
+      const key = eventKeyOf(parsed.name);
+      if (!key || !selected.has(key) || keptByKey.has(key)) return;
+      keptByKey.set(key, toUnifiedReg(reg, parsed, key));
+    });
+    // 新增勾选的有效项目（已删除项目不在项目设置中，不能新增）
+    selected.forEach(key => {
+      if (keptByKey.has(key)) return;
+      const event = eventByKey.get(key);
+      if (!event) return;
+      keptByKey.set(key, toUnifiedReg({
+        id: makeId('reg'),
+        athleteId: record.id,
+      }, { name: event.name, event, isTeam: event.participation === 'team' }, key));
+    });
+    const mergedRegs = [...keptByKey.values()];
+    // 限报校验：只统计仍存在于项目设置的有效个人项目；接力/集体与已删除项目不占名额
+    const limit = athletePersonalLimit();
+    const personalNames = [];
+    mergedRegs.forEach(reg => {
+      const parsed = normalizeRegistrationProject(reg, allEvents);
+      if (!parsed.event || parsed.isTeam) return;
+      personalNames.push(parsed.name);
+    });
+    if (personalNames.length > limit) {
+      toast(`每人限报 ${limit} 项个人项目（当前 ${personalNames.length} 项：${personalNames.join('、')}），请取消后再保存`, 'error');
+      return;
+    }
+    const ownIds = new Set([record.id]);
+    const otherRegs = getRegistrations().filter(r => r.athleteId !== record.id && !ownIds.has(r.athleteId));
+    persist({ athletes: nextAthletes, registrations: [...otherRegs, ...mergedRegs] });
+    athleteModal = null;
+    closeModal(); render();
+    toast(id ? '运动员已更新' : `已添加运动员「${name}」`);
+  }
+
+  function deleteAthlete(id) {
+    const athlete = getAthletes().find(a => a.id === id);
+    if (!athlete || !window.confirm(`确定删除运动员「${athlete.name}」及其报名记录吗？`)) return;
+    persist({
+      athletes: getAthletes().filter(a => a.id !== id),
+      registrations: getRegistrations().filter(r => r.athleteId !== id),
+    });
+    selectedAthleteIds.delete(id);
+    render();
+    toast('运动员已删除');
+  }
+
+  function batchSetGroup() {
+    const groupId = document.querySelector('[data-action="batch-group-select"]')?.value || '';
+    if (!groupId || !selectedAthleteIds.size) { toast('请先选择目标组别并勾选运动员', 'error'); return; }
+    persist({ athletes: getAthletes().map(a => selectedAthleteIds.has(a.id) ? { ...a, groupId } : a) });
+    const count = selectedAthleteIds.size;
+    selectedAthleteIds.clear();
+    render();
+    toast(`已将 ${count} 名运动员调整到所选组别`);
+  }
+
+  function batchDeleteAthletes() {
+    if (!selectedAthleteIds.size) return;
+    const count = selectedAthleteIds.size;
+    if (!window.confirm(`确定删除选中的 ${count} 名运动员及其报名记录吗？`)) return;
+    persist({
+      athletes: getAthletes().filter(a => !selectedAthleteIds.has(a.id)),
+      registrations: getRegistrations().filter(r => !selectedAthleteIds.has(r.athleteId)),
+    });
+    selectedAthleteIds.clear();
+    render();
+    toast(`已删除 ${count} 名运动员`);
+  }
+
+  function toggleSelectAll(checked) {
+    selectedAthleteIds = checked ? new Set(pageRows().rows.map(a => a.id)) : new Set();
+    renderTableBody();
+  }
+  function toggleAthleteSelect(id, checked) {
+    if (checked) selectedAthleteIds.add(id); else selectedAthleteIds.delete(id);
+    renderTableBody();
+  }
+
+  function importRoster() { document.getElementById('rosterImportFile')?.click(); }
+  function importSheet() { document.getElementById('registrationSheetFile')?.click(); }
+
+  /** 导入名单：支持 CSV/Excel，列含 单位/班级/姓名/性别/学号 */
+  function handleRosterFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const rows = readSheetRows(file, reader.result);
+        if (!rows.length) throw new Error('文件为空');
+        const header = rows[0].map(h => String(h || '').trim());
+        const col = name => header.findIndex(h => h.includes(name));
+        const idx = { unit: col('单位'), className: col('班级'), name: col('姓名'), gender: col('性别'), studentNo: col('学号') };
+        if (idx.name < 0) throw new Error('缺少「姓名」列');
+        const beforeUnitNames = new Set(getUnits().map(u => u.name));
+        const units = getUnits();
+        const groups = getGroups();
+        const additions = [];
+        rows.slice(1).forEach(row => {
+          const name = String(row[idx.name] ?? '').trim();
+          if (!name) return;
+          const unitName = idx.unit >= 0 ? String(row[idx.unit] ?? '').trim() : '';
+          const className = idx.className >= 0 ? String(row[idx.className] ?? '').trim() : unitName;
+          const genderRaw = idx.gender >= 0 ? String(row[idx.gender] ?? '').trim().toLowerCase() : '';
+          const gender = ['1', '男', 'male', 'm'].includes(genderRaw) ? 'male'
+            : ['2', '女', 'female', 'f'].includes(genderRaw) ? 'female' : '';
+          const unitKey = normalizeUnitName(unitName || className);
+          let unit = unitKey ? units.find(u => normalizeUnitName(u.name) === unitKey) : null;
+          if (unitKey && !unit) {
+            unit = { id: makeId('unit'), name: unitName || className, shortName: unitName || className, groupId: inferGroupId(unitName || className, groups), groupIds: [] };
+            units.push(unit);
+          }
+          additions.push({
+            id: makeId('ath'), name, gender,
+            unitId: unit?.id || '', unitName: unit?.name || '',
+            className: className || unit?.name || '',
+            studentNo: idx.studentNo >= 0 ? String(row[idx.studentNo] ?? '').trim() : '',
+            groupId: unit?.groupId || (groups[0]?.id || ''),
+          });
+        });
+        if (!additions.length) throw new Error('没有解析到运动员');
+        persist({ units, athletes: [...getAthletes(), ...additions] });
+        const newUnits = getUnits().filter(u => !beforeUnitNames.has(u.name));
+        render();
+        toast(`已导入 ${additions.length} 名运动员${newUnits.length ? `，自动新增 ${newUnits.length} 个单位` : ''}`);
+      } catch (error) {
+        window.alert(`名单导入失败：${error.message}`);
+      }
+    };
+    const isExcel = typeof XLSX !== 'undefined' && /\.(xlsx|xls)$/i.test(file.name);
+    if (isExcel) reader.readAsArrayBuffer(file);
+    else reader.readAsText(file);
+  }
+
+  /** 导出登记表：按左侧当前选择（全部 / 某组别 / 某单位）生成每单位一份报名表 */
+  function exportSheet() {
+    const meet = getMeet();
+    const events = MeetModel.deriveEventsFromLegacy(meet || {});
+    if (!events.length) { window.alert('请先在项目设置中添加比赛项目'); return { ok: false, reason: 'no-events' }; }
+    const groups = getGroups();
+    const units = getUnits();
+    if (!groups.length && !units.length) { window.alert('请先添加组别或单位，再导出登记表'); return { ok: false, reason: 'no-units' }; }
+
+    let targets;
+    if (!selectedGroup) targets = units;
+    else if (selectedGroup.startsWith('group:')) {
+      const gid = selectedGroup.slice(6);
+      targets = units.filter(u => u.groupId === gid);
+    } else if (selectedGroup.startsWith('unit:')) {
+      const uid = selectedGroup.slice(5);
+      targets = units.filter(u => u.id === uid);
+    } else targets = units;
+    if (!targets.length) { window.alert('当前选择下没有单位，请先添加单位'); return { ok: false, reason: 'no-targets' }; }
+
+    if (typeof downloadUnitRegistrationSheets !== 'function') {
+      const message = '报名表模板脚本（js/registration-template.js）未加载，请强制刷新页面后再试';
+      window.alert(message);
+      return { ok: false, reason: message };
+    }
+    const result = downloadUnitRegistrationSheets({ meet, units: targets, events });
+    if (result?.ok) toast(`已导出 ${targets.length} 份报名表（${result.fileName}）`);
+    return result;
+  }
+
+  // 兼容旧调用名
+  function openExportSheetModal() { return exportSheet(); }
+
+  /** 读取 CSV / Excel 为二维数组 */
+  function readSheetRows(file, buffer) {
+    if (typeof XLSX !== 'undefined' && buffer instanceof ArrayBuffer) {
+      const wb = XLSX.read(new Uint8Array(buffer), { type: 'array' });
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      return XLSX.utils.sheet_to_json(sheet, { header: 1 });
+    }
+    return String(buffer).replace(/^\ufeff/, '').split(/\r?\n/)
+      .filter(line => line.trim() !== '').map(line => line.split(','));
+  }
+
+  function readNamedSheetRows(buffer, name) {
+    if (typeof XLSX === 'undefined' || !(buffer instanceof ArrayBuffer)) return [];
+    const wb = XLSX.read(new Uint8Array(buffer), { type: 'array' });
+    const sheet = wb.Sheets[name];
+    return sheet ? XLSX.utils.sheet_to_json(sheet, { header: 1 }) : [];
+  }
+
+  /** 读取导入的登记表（个人项目 Sheet + 接力与集体 Sheet） */
+  function handleSheetFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const rows = readSheetRows(file, reader.result);
+        const relayRows = readNamedSheetRows(reader.result, '接力与集体');
+        const beforeUnitNames = new Set(getUnits().map(u => u.name));
+        const report = parseRegistrationSheet(rows, { relayRows });
+        if (report.errors.length) { window.alert(`登记表导入失败：\n${report.errors.slice(0, 5).join('\n')}`); return; }
+        persist({
+          groups: report.groups,
+          units: report.units,
+          athletes: report.athletes,
+          registrations: report.registrations,
+        });
+        const newUnits = getUnits().filter(u => !beforeUnitNames.has(u.name));
+        render();
+        toast(`登记表导入完成：${report.athletes.length} 名运动员、${report.registrations.length} 条报名${newUnits.length ? `，自动新增 ${newUnits.length} 个单位` : ''}`);
+        if (report.issues.length) {
+          window.alert(`部分报名因超限/重复被拦截：\n${report.issues.slice(0, 8).join('\n')}`);
+          console.warn('[报名导入] 校验提醒：', report.issues.slice(0, 10));
+        }
+      } catch (error) {
+        window.alert(`登记表导入失败：${error.message}`);
+      }
+    };
+    const isExcel = typeof XLSX !== 'undefined' && /\.(xlsx|xls)$/i.test(file.name);
+    if (isExcel) reader.readAsArrayBuffer(file);
+    else reader.readAsText(file);
+  }
+
+  /** 班级编号解析：6 位编号 202601 → 一年级1班；非编号原样返回 */
+  function parseClassCode(cell) {
+    const text = String(cell ?? '').trim();
+    if (!/^\d{6}$/.test(text)) return text;
+    const enrollYear = Number(text.slice(0, 4));
+    const classNo = Number(text.slice(4, 6));
+    if (classNo < 1) return text;
+    const month = new Date().getMonth() + 1;
+    const academicStart = month >= 9 ? new Date().getFullYear() : new Date().getFullYear() - 1;
+    const grade = academicStart - enrollYear + 1;
+    if (grade < 1 || grade > 6) return text;
+    return `${'一二三四五六'[grade - 1]}年级${classNo}班`;
+  }
+
+  function unitNameOf(athlete) {
+    const units = getUnits();
+    const unit = units.find(u => u.id === athleteUnitId(athlete));
+    return String(athlete.unitName || unit?.name || athlete.className || '').trim();
+  }
+
+  /**
+   * 解析登记表（纯逻辑，便于测试）：返回 { athletes, registrations, units, groups, errors, issues }
+   * 兼容第 1 行即表头的旧 CSV，也兼容新模板（第 1 行赛事名、第 2 行参赛单位、第 3 行表头）。
+   * 识别规则：个人项目填 1（或 ✓/是）、接力与集体 Sheet 填单位名。
+   */
+  function parseRegistrationSheet(rows, options = {}) {
+    const errors = [];
+    const issues = [];
+    const grid = Array.isArray(rows) ? rows : [];
+    const headerIndex = grid.findIndex(row => Array.isArray(row)
+      && row.some(cell => String(cell ?? '').trim().includes('姓名')));
+    if (headerIndex < 0) {
+      return { athletes: [], registrations: [], units: [], groups: [], errors: ['缺少「姓名」表头'], issues };
+    }
+    const header = grid[headerIndex].map(cell => String(cell ?? '').trim());
+    const col = keyword => header.findIndex(h => h.includes(keyword));
+    const idx = {
+      unit: col('单位'), className: col('班级'), name: col('姓名'),
+      gender: col('性别'), category: col('参赛类别'), studentNo: col('学号'),
+    };
+    if (idx.name < 0) errors.push('缺少「姓名」列');
+    const dataRows = grid.slice(headerIndex + 1);
+    if (errors.length || !dataRows.length) {
+      if (!dataRows.length) errors.push('登记表至少需表头与一行数据');
+      return { athletes: [], registrations: [], units: [], groups: [], errors, issues };
+    }
+
+    const baseCols = new Set([idx.unit, idx.className, idx.name, idx.gender, idx.category, idx.studentNo].filter(i => i >= 0));
+    const eventCols = header.map((name, i) => ({ name, i })).filter(item => item.name && !baseCols.has(item.i));
+    const events = MeetModel.deriveEventsFromLegacy(getMeet() || {});
+    const findEvent = name => events.find(e => e.name === name || e.displayName === name)
+      || { name, type: /接力|团体|集体/i.test(name) ? 'track' : 'field', participation: /接力|团体|集体/i.test(name) ? 'team' : 'individual' };
+
+    const units = getUnits().map(u => ({ ...u }));
+    const groups = getGroups().map(g => ({ ...g }));
+    const athletes = getAthletes().map(a => ({ ...a }));
+    const registrations = (getMeet()?.registrations || []).map(r => ({ ...r }));
+    let groupForNew = groups[0]?.id || '';
+
+    function ensureUnit(name) {
+      const clean = String(name || '').trim();
+      if (!clean) return null;
+      const key = normalizeUnitName(clean);
+      let unit = units.find(u => normalizeUnitName(u.name) === key);
+      if (!unit) {
+        const gid = inferGroupId(clean, groups) || groupForNew;
+        unit = { id: makeId('unit'), name: clean, shortName: clean, groupId: gid, groupIds: gid ? [gid] : [] };
+        units.push(unit);
+      }
+      return unit;
+    }
+    function parseGenderCell(value) {
+      const text = String(value ?? '').trim().toLowerCase();
+      if (['1', '男', '男生', '男子', 'male', 'm'].includes(text)) return 'male';
+      if (['2', '女', '女生', '女子', 'female', 'f'].includes(text)) return 'female';
+      if (/男子|男生|^男/.test(text)) return 'male';
+      if (/女子|女生|^女/.test(text)) return 'female';
+      return '';
+    }
+    const isMarked = value => ['1', '1.0', '✓', '√', '是', 'y', 'yes'].includes(String(value ?? '').trim().toLowerCase());
+
+    // 参赛单位预填行（第 2 行「参赛单位：xxx」）
+    const unitLine = grid.slice(0, headerIndex).find(row => Array.isArray(row)
+      && row.some(cell => String(cell ?? '').includes('参赛单位')));
+    const prefilledUnit = unitLine
+      ? String(unitLine.find(cell => String(cell ?? '').includes('参赛单位')) || '').replace(/^.*?参赛单位[：:\s]*/, '').trim()
+      : '';
+
+    // ① 先逐行建立运动员（按 单位+班级+姓名 去重）
+    dataRows.forEach((row, offset) => {
+      const line = offset + headerIndex + 2;
+      const name = String(row[idx.name] ?? '').trim();
+      if (!name || /^(填写说明|说明|注意|限报规则)/.test(name)) return;
+      const unitRaw = idx.unit >= 0 ? String(row[idx.unit] ?? '').trim() : '';
+      const className = parseClassCode(idx.className >= 0 ? row[idx.className] : (unitRaw || prefilledUnit));
+      const unit = ensureUnit(unitRaw || className || prefilledUnit);
+      const genderRaw = idx.gender >= 0 ? row[idx.gender] : '';
+      const categoryRaw = idx.category >= 0 ? row[idx.category] : '';
+      const gender = parseGenderCell(genderRaw) || parseGenderCell(categoryRaw);
+      const studentNo = idx.studentNo >= 0 ? String(row[idx.studentNo] ?? '').trim() : '';
+      const classKey = normalizeUnitName(className);
+      const existing = athletes.find(a => a.name === name
+        && (!classKey || !normalizeUnitName(a.className) || normalizeUnitName(a.className) === classKey
+          || normalizeUnitName(a.unitName) === classKey));
+      if (existing) {
+        if (unit) {
+          existing.unitId = unit.id;
+          existing.unitName = unit.name;
+          if (!existing.className) existing.className = className || unit.name;
+          if (unit.groupId) existing.groupId = unit.groupId;
+        }
+        return;
+      }
+      athletes.push({
+        id: makeId('ath'), name, gender,
+        unitId: unit?.id || '', unitName: unit?.name || '',
+        className: className || unit?.name || '', studentNo,
+        groupId: unit?.groupId || groupForNew,
+      });
+    });
+
+    const rules = getMeet()?.rules || MeetModel.defaultRules();
+    const rulesMaxPerson = Number(rules.maxEventsPerPerson) || 2;
+    const rulesMaxUnit = Number(rules.maxPerUnitPerEvent) || 3;
+    const rulesMaxTeam = Number(rules.maxTeamsPerEvent) || 1;
+    const perStudentIndividual = new Map();
+    const perUnitEvent = new Map();
+    const relayUnitsByEvent = new Map();
+
+    function addRegistration(athlete, eventName, isTeam) {
+      const key = `${athlete.id}|${eventName.toLowerCase()}`;
+      if (registrations.some(r => `${r.athleteId}|${String(r.eventName).toLowerCase()}` === key)) {
+        issues.push(`「${athlete.name}」重复报名「${eventName}」`);
+        return;
+      }
+      if (!isTeam) {
+        const count = perStudentIndividual.get(athlete.id) || 0;
+        if (count >= rulesMaxPerson) {
+          issues.push(`「${athlete.name}」个人项目超过限报 ${rulesMaxPerson} 项，已忽略「${eventName}」`);
+          return;
+        }
+        perStudentIndividual.set(athlete.id, count + 1);
+        const unitLabel = normalizeUnitName(athlete.unitName || athlete.className);
+        if (unitLabel) {
+          const unitKey = `${unitLabel}|${eventName.toLowerCase()}`;
+          const unitCount = perUnitEvent.get(unitKey) || 0;
+          if (unitCount >= rulesMaxUnit) {
+            issues.push(`「${athlete.unitName || athlete.className}」的「${eventName}」超过每单位限报 ${rulesMaxUnit} 人，已忽略`);
+            return;
+          }
+          perUnitEvent.set(unitKey, unitCount + 1);
+        }
+      }
+      registrations.push({
+        id: makeId('reg'), athleteId: athlete.id, eventName,
+        eventType: findEvent(eventName).type,
+        genderGroup: MeetModel.normalizeGenderGroup(athlete.gender),
+        isTeamEvent: isTeam,
+      });
+    }
+
+    function addRelayTeam(unitName, eventName, origin) {
+      const clean = String(unitName || '').trim();
+      if (!clean || /^[1-9]\s*队$|队\s*[1-9]$/.test(clean)) return;
+      const unitKey = normalizeUnitName(clean);
+      const unit = units.find(u => normalizeUnitName(u.name) === unitKey) || ensureUnit(clean);
+      const teamKey = `${unitKey}|${eventName.toLowerCase()}`;
+      const existed = relayUnitsByEvent.get(teamKey) || 0;
+      if (existed >= rulesMaxTeam) {
+        issues.push(`${origin}「${clean}」的接力「${eventName}」超过每单位限报 ${rulesMaxTeam} 队，已忽略`);
+        return;
+      }
+      const members = athletes.filter(a => normalizeUnitName(a.unitName || a.className) === unitKey);
+      if (!members.length) { issues.push(`${origin}接力「${eventName}」填的单位「${clean}」未找到对应运动员`); return; }
+      relayUnitsByEvent.set(teamKey, existed + 1);
+      members.slice(0, 6).forEach(member => addRegistration(member, eventName, true));
+    }
+
+    // ② 个人项目列识别：填 1 / ✓ 表示报名
+    eventCols.forEach(({ name: eventName, i }) => {
+      const meta = findEvent(eventName);
+      if (meta.participation === 'team') {
+        dataRows.forEach(row => addRelayTeam(row[i], eventName, ''));
+        return;
+      }
+      dataRows.forEach(row => {
+        const cell = String(row[i] ?? '').trim();
+        if (!cell || !isMarked(cell)) return;
+        const athlete = findAthleteByRow(row, idx, athletes);
+        if (athlete) addRegistration(athlete, eventName, false);
+        else issues.push(`「${eventName}」填了 1，但该行姓名缺失或未匹配到运动员`);
+      });
+    });
+
+    // ③ 「接力与集体」Sheet：表头 项目 + 1队/2队/3队，单元格填单位名/队名
+    if (Array.isArray(options.relayRows) && options.relayRows.length > 1) {
+      const relayHeaderIndex = options.relayRows.findIndex(row => Array.isArray(row)
+        && row.some(cell => String(cell ?? '').trim() === '项目'));
+      if (relayHeaderIndex >= 0) {
+        const relayHeader = options.relayRows[relayHeaderIndex].map(cell => String(cell ?? '').trim());
+        const eventIdx = relayHeader.findIndex(h => h.includes('项目'));
+        options.relayRows.slice(relayHeaderIndex + 1).forEach(row => {
+          const eventName = String(row[eventIdx] ?? '').trim();
+          if (!eventName || /^(填写说明|说明|注意)/.test(eventName)) return;
+          relayHeader.forEach((cell, colIdx) => {
+            if (colIdx === eventIdx) return;
+            const unitName = String(row[colIdx] ?? '').trim();
+            if (unitName) addRelayTeam(unitName, eventName, '接力与集体：');
+          });
+        });
+      }
+    }
+
+    return { athletes, registrations, units, groups, errors, issues };
+  }
+
+  function findAthleteByRow(row, idx, athletes) {
+    const name = String(row[idx.name] ?? '').trim();
+    const className = parseClassCode(idx.className >= 0 ? row[idx.className] : '');
+    const unitName = idx.unit >= 0 ? String(row[idx.unit] ?? '').trim() : '';
+    return athletes.find(a => a.name === name && (!className || (a.className || a.unitName) === className || a.unitName === unitName));
+  }
+
+  /* ================= 事件委托：绑定一次，重绘不丢 ================= */
+
+  function bindDelegatedEvents() {
+    if (delegated) return;
+    const root = document.getElementById('app') || document.body;
+    if (!root) return;
+    delegated = true;
+
+    document.addEventListener('click', event => {
+      if (treeMenu && !event.target.closest('.reg-tree-menu') && !event.target.closest('[data-action="tree-more"]')) {
+        closeTreeMenu();
+      }
+    }, true);
+    document.addEventListener('scroll', () => { if (treeMenu) closeTreeMenu(); }, true);
+    window.addEventListener('resize', () => { if (treeMenu) closeTreeMenu(); });
+
+    root.addEventListener('click', event => {
+      const el = event.target.closest('[data-action]');
+      if (!el) return;
+      switch (el.getAttribute('data-action')) {
+        case 'select': closeTreeMenu(); select(el.getAttribute('data-value') || ''); break;
+        case 'tree-more': openTreeMenu(el); break;
+        case 'tree-edit': {
+          const kind = el.getAttribute('data-kind'), id = el.getAttribute('data-id');
+          closeTreeMenu();
+          if (kind === 'group') openGroupModal(id); else openUnitModal(id);
+          break;
+        }
+        case 'tree-delete': {
+          const kind = el.getAttribute('data-kind'), id = el.getAttribute('data-id');
+          closeTreeMenu();
+          if (kind === 'group') deleteGroup(id); else deleteUnit(id);
+          break;
+        }
+        case 'add-group': openGroupModal(); break;
+        case 'add-unit': openUnitModal(); break;
+        case 'add-athlete': openAthleteModal(); break;
+        case 'edit-athlete': openAthleteModal(el.getAttribute('data-id')); break;
+        case 'delete-athlete': deleteAthlete(el.getAttribute('data-id')); break;
+        case 'select-all-athletes': toggleSelectAll(el.checked); break;
+        case 'athlete-select': toggleAthleteSelect(el.getAttribute('data-id'), el.checked); break;
+        case 'page-prev': currentPage = Math.max(1, currentPage - 1); renderTableBody(); break;
+        case 'page-next': currentPage += 1; renderTableBody(); break;
+        case 'batch-set-group': batchSetGroup(); break;
+        case 'batch-delete': batchDeleteAthletes(); break;
+        case 'import-roster': importRoster(); break;
+        case 'import-sheet': importSheet(); break;
+        case 'export-sheet': exportSheet(); break;
+        case 'close-modal': closeModal(); break;
+        case 'modal-backdrop': if (event.target === el) closeModal(); break;
+        default: break;
+      }
+    });
+
+    root.addEventListener('change', event => {
+      const el = event.target.closest('[data-action]');
+      if (!el) return;
+      switch (el.getAttribute('data-action')) {
+        case 'roster-input': handleRosterFile(event); break;
+        case 'sheet-input': handleSheetFile(event); break;
+        case 'sync-unit': syncUnitToClass(); break;
+        case 'sync-gender': if (athleteModal) renderAthleteEventPicker(); break;
+        case 'toggle-all-projects': if (athleteModal) renderAthleteEventPicker(); break;
+        case 'athlete-event-toggle': toggleAthleteProject(el); break;
+        case 'batch-group-select': {
+          // 选好组别后如果已有勾选，立即应用，减少一次点击
+          if (el.value && selectedAthleteIds.size) {
+            persist({ athletes: getAthletes().map(a => selectedAthleteIds.has(a.id) ? { ...a, groupId: el.value } : a) });
+            const count = selectedAthleteIds.size;
+            selectedAthleteIds.clear();
+            render();
+            toast(`已将 ${count} 名运动员调整到所选组别`);
+          }
+          break;
+        }
+        default: break;
+      }
+    });
+
+    root.addEventListener('input', event => {
+      const el = event.target.closest('[data-action="roster-query"]');
+      if (!el) return;
+      rosterQuery = el.value;
+      currentPage = 1;
+      clearTimeout(queryTimer);
+      queryTimer = setTimeout(renderTableBody, 160);
+    });
+
+    root.addEventListener('submit', event => {
+      const form = event.target.closest('[data-action]');
+      if (!form) return;
+      switch (form.getAttribute('data-action')) {
+        case 'group-form': submitGroup(event); break;
+        case 'unit-form': submitUnit(event); break;
+        case 'athlete-form': submitAthlete(event); break;
+        default: break;
+      }
+    });
+
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape') { closeModal(); closeTreeMenu(); }
+    });
+
+    // 仅外部同步刷新：本模块自己写入的 store:sync 不重复重绘
+    window.addEventListener('store:sync', () => {
+      if (Date.now() - persistedAt < 600) return;
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => { invalidateCache(); render(); }, 160);
+    });
+  }
+
+  global.RegistrationManager = {
+    render, renderTableBody, select, setQuery, closeModal, closeTreeMenu, openTreeMenu,
+    normalizeUnitName, inferGroupId, ensureDiscoveredUnits, getUnits,
+    importSheet, handleSheetFile, parseRegistrationSheet,
+    openGroupModal, submitGroup, deleteGroup,
+    openUnitModal, submitUnit, deleteUnit,
+    openAthleteModal, submitAthlete, deleteAthlete, syncUnitToClass,
+    getEventOptions, projectMatchesGender, normalizeRegistrationProject, eventKeyOf,
+    athletePersonalLimit, renderAthleteEventPicker, toggleAthleteProject,
+    batchSetGroup, batchDeleteAthletes,
+    importRoster, handleRosterFile,
+    openExportSheetModal, exportSheet,
+  };
+
+  bindDelegatedEvents();
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -321,6 +321,9 @@ const CLEARED_MARKER_TTL_MS = 10 * 60 * 1000;
 const BOOT_GUARDED_KEYS = [
   'pe_sports_kb_v1', 'pe_team_training_v1', 'pe_schedule_v1', 'pe_lesson_plans',
   'pe_sport_plans_v1', 'pe_sport_checkins_v1', 'pe_sport_analysis_v1',
+  'pe_sports_meet_v1',
+  // 项目库 / 模板配置 / 标题与主数据同批保护，空本地先等云端，避免旧缓存短暂覆盖
+  'pe_sports_meet_events_v1', 'pe_meet_template_config_v1', 'sportsMeetTitle',
 ];
 /** 需要做「完整性闸门」的复合键：禁止被截断的 manual（丢文稿/流程）覆盖完整云端 */
 const KB_INTEGRITY_KEY = 'pe_sports_kb_v1';
@@ -683,6 +686,16 @@ const Store = {
   /** 统一规模画像：用于完整性保护（本地条数/类型少于云端且版本不更新时拒绝覆盖） */
   _versionProfile(key, value) {
     if (Array.isArray(value)) return { count: value.length, types: 0, score: value.length };
+    /* 多赛事容器（version/currentMeetId/meets）与旧单场扁平结构（7 个字段）顶层键数不同，
+       必须按【业务数据量：运动员 + 报名 + 编排】画像，否则容器会被误判为「旧单场的截断版」。 */
+    if (key === 'pe_sports_meet_v1' && value && typeof value === 'object') {
+      const meets = Array.isArray(value.meets) ? value.meets : [value];
+      const count = meets.reduce((total, meet) => total
+        + (Array.isArray(meet?.athletes) ? meet.athletes.length : 0)
+        + (Array.isArray(meet?.registrations) ? meet.registrations.length : 0)
+        + (Array.isArray(meet?.heats) ? meet.heats.length : 0), 0);
+      return { count, types: 0, score: count };
+    }
     if (value && typeof value === 'object') {
       const manual = Array.isArray(value.manual) ? value.manual : [];
       const types = new Set(manual.map(item => String(item?.type || '').trim()).filter(Boolean));
@@ -712,14 +725,20 @@ const Store = {
         && b.count > 0 && a.count === 0);
   },
 
-  /** 每次同步打印 key、本地 rev、云端 rev、本地条数、云端条数、最终采用来源 */
+  /** 每次同步打印 key、本地 rev、云端 rev、本地/云端赛事与报名条数、最终采用来源 */
   _syncVersionLog(key, localValue, cloudValue, source) {
     const lm = this._metaOf(key, localValue);
     const cm = this._cloudMetaOf(key, cloudValue);
     const lp = this._versionProfile(key, localValue);
     const cp = this._versionProfile(key, cloudValue);
+    const detail = key === MEET_MAIN_KEY
+      ? (value => {
+        const meets = Array.isArray(value?.meets) ? value.meets : [];
+        return `（${meets.length} 场赛事 / ${meets.reduce((sum, m) => sum + (Array.isArray(m?.registrations) ? m.registrations.length : 0), 0)} 条报名）`;
+      })
+      : () => '';
     console.log(`[Store] 🔎 ${key} 版本仲裁：`
-      + `本地 rev=${lm.rev} ${lp.count} 条 / 云端 rev=${cm.rev} ${cp.count} 条`
+      + `本地 rev=${lm.rev} ${lp.count} 条${detail(localValue)} / 云端 rev=${cm.rev} ${cp.count} 条${detail(cloudValue)}`
       + ` → 采用${source === 'cloud' ? '云端' : source === 'local' ? '本地' : '云端'}`
       + `（${source === 'cloud' ? '云端优先，不推本地' : '本地版本更新，允许推送'}）`);
   },
@@ -2774,6 +2793,16 @@ const Store = {
     if (!this._isMeetKey(key)) return next;
     const current = this.cache.get(key);
     if (!this._isPlainObject(current) || !this._isPlainObject(next)) return next;
+    /* 多赛事容器：以「赛事 id」为单位逐场合并，禁止旧缓存把整场赛事抹掉 /
+       把某场已有报名写成空。旧单场扁平结构仍走下面的原有逻辑。 */
+    if (Array.isArray(next.meets)) {
+      return this._mergeMeetContainer(current, next, options);
+    }
+    if (Array.isArray(current.meets)) {
+      // 本地已是多赛事容器而传入旧单场结构：绝不回退成单场，避免其它赛事丢失
+      console.warn(`[Store] ⛔ ${key} 拒绝用旧单场结构覆盖多赛事容器（防止其它赛事丢失）`);
+      return current;
+    }
     // 缺失字段用本地已有的补上（赛程页只写 schedule，不该动 athletes）
     const merged = { ...current, ...next };
     const force = options.force === true || options.allowEmpty === true;
@@ -2797,6 +2826,65 @@ const Store = {
     // 其它数组（heats 等）：缺失 / 写空时保留本地已有数据，只合并不报错
     MEET_ARRAY_FIELDS.filter(field => !MEET_CRITICAL_FIELDS.includes(field)).forEach(field => {
       const before = current[field];
+      const after = next[field];
+      if (!Array.isArray(before) || before.length === 0) return;
+      if (Array.isArray(after) && after.length > 0) return;
+      merged[field] = before;
+    });
+    return merged;
+  },
+
+  /**
+   * 多赛事容器逐场合并：
+   *   ① next 里缺失的赛事（本地已有）默认保留，防止旧缓存 / 部分写入把别的赛事抹掉；
+   *      只有显式 force（如用户二次确认删除赛事）才允许减少赛事。
+   *   ② 每场赛事的 athletes / registrations 从"有"写成"无"一律抛异常（除非 force）。
+   *   ③ 赛程 / 成绩等字段按赛事 id 各自独立，互不串场。
+   */
+  _mergeMeetContainer(current, next, options = {}) {
+    const force = options.force === true || options.allowEmpty === true;
+    const currentMeets = Array.isArray(current.meets) ? current.meets : [];
+    const nextMeets = Array.isArray(next.meets) ? next.meets : [];
+    const byId = new Map(nextMeets.map(meet => [String(meet?.id), meet]));
+    const mergedMeets = [];
+
+    // 先按 next 的顺序处理（保留用户对赛事顺序的调整）
+    nextMeets.forEach(meet => {
+      if (!this._isPlainObject(meet)) return;
+      const id = String(meet.id || '');
+      const prev = currentMeets.find(item => String(item?.id) === id);
+      mergedMeets.push(prev ? this._mergeSingleMeet(prev, meet, force) : meet);
+    });
+    // 再把 next 里缺失、但本地已有的赛事补回（除非显式 force 删除）
+    if (!force) {
+      currentMeets.forEach(meet => {
+        const id = String(meet?.id || '');
+        if (id && !byId.has(id)) mergedMeets.push(meet);
+      });
+    }
+    const currentMeetId = String(next.currentMeetId || '');
+    const validCurrent = mergedMeets.some(meet => String(meet?.id) === currentMeetId)
+      ? currentMeetId
+      : String(current.currentMeetId || mergedMeets[0]?.id || '');
+    return { ...next, version: next.version || 2, currentMeetId: validCurrent, meets: mergedMeets };
+  },
+
+  _mergeSingleMeet(prev, next, force) {
+    const merged = { ...prev, ...next };
+    const blocked = [];
+    MEET_CRITICAL_FIELDS.forEach(field => {
+      const beforeCount = Array.isArray(prev[field]) ? prev[field].length : 0;
+      const afterCount = Array.isArray(next[field]) ? next[field].length : 0;
+      if (beforeCount === 0 || afterCount > 0 || force) return;
+      blocked.push(`${field}（本地 ${beforeCount} 条 → 要写入 ${afterCount} 条）`);
+    });
+    if (blocked.length) {
+      const message = `已阻止用空数据覆盖赛事「${prev.name || prev.id}」：${blocked.join('、')}。`;
+      console.error(`[Store] ⛔ ${message}`);
+      throw new Error(`[Store] ${message}`);
+    }
+    MEET_ARRAY_FIELDS.filter(field => !MEET_CRITICAL_FIELDS.includes(field)).forEach(field => {
+      const before = prev[field];
       const after = next[field];
       if (!Array.isArray(before) || before.length === 0) return;
       if (Array.isArray(after) && after.length > 0) return;
@@ -2994,9 +3082,13 @@ const Store = {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
   },
 
-  /** 报名数据条数（日志用）：优先 athletes，其次 registrations */
+  /** 报名数据条数（日志 / 完整性保护用）：兼容旧单场扁平结构与新版多赛事容器 */
   _countOf(value) {
     if (!this._isPlainObject(value)) return 0;
+    // 多赛事容器：汇总全部赛事的报名条数，防止「只留 1 场旧赛事」的缓存把多场赛事覆盖掉
+    if (Array.isArray(value.meets)) {
+      return value.meets.reduce((sum, meet) => sum + this._countOf(meet), 0);
+    }
     if (Array.isArray(value.athletes)) return value.athletes.length;
     if (Array.isArray(value.registrations)) return value.registrations.length;
     return 0;

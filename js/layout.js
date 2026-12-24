@@ -551,10 +551,70 @@ const Layout = {
   resolvePage(pageName) {
     const pageAliases = {
       registration: 'sports-meet',
+      arrange: 'sports-meet',
       schedule: 'sports-meet',
       results: 'sports-meet',
+      print: 'sports-meet',
+      'print-center': 'sports-meet',
     };
     return pageAliases[pageName] || pageName;
+  },
+
+  /**
+   * 把嵌在 sports-meet iframe 里的弹窗定位到【父窗口当前可见区域】正中。
+   * 父页会把 iframe 高度撑到内容全高（可达数千 px），iframe 内的 position:fixed
+   * 相对的是整个 iframe 视口而不是用户屏幕；这里换算可见交集，保证弹窗始终居中可用。
+   */
+  centerEmbedModal(backdrop, modal) {
+    if (!backdrop || !modal) return () => {};
+    let cleanup = () => {};
+    const place = () => {
+      let leftBound = 0;
+      let topBound = 0;
+      let rightBound = window.innerWidth;
+      let bottomBound = window.innerHeight;
+      try {
+        if (window.parent && window.parent !== window) {
+          const frame = [...window.parent.document.querySelectorAll('iframe.sports-meet-frame')]
+            .find(item => item.contentWindow === window);
+          if (frame) {
+            const r = frame.getBoundingClientRect();
+            leftBound = Math.max(0, -r.left);
+            topBound = Math.max(0, -r.top);
+            rightBound = Math.min(window.innerWidth, window.parent.innerWidth - r.left);
+            bottomBound = Math.min(window.innerHeight, window.parent.innerHeight - r.top);
+          }
+        }
+      } catch (error) { /* 跨域时退回 iframe 自身视口 */ }
+      const viewW = Math.max(120, rightBound - leftBound);
+      const viewH = Math.max(120, bottomBound - topBound);
+      modal.style.transform = 'none';
+      modal.style.maxHeight = `${Math.max(160, Math.min(window.innerHeight, viewH) - 16)}px`;
+      const width = modal.offsetWidth;
+      const height = modal.offsetHeight;
+      const cx = leftBound + viewW / 2;
+      const cy = topBound + viewH / 2;
+      modal.style.position = 'fixed';
+      modal.style.left = `${Math.max(8, Math.min(window.innerWidth - width - 8, cx - width / 2))}px`;
+      modal.style.top = `${Math.max(8, Math.min(window.innerHeight - height - 8, cy - height / 2))}px`;
+      modal.style.margin = '0';
+    };
+    place();
+    // 弹窗刚插入 DOM 时可能尚未完成布局（offsetWidth=0），下一帧再校准一次
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => { place(); requestAnimationFrame(place); });
+    }
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.addEventListener('scroll', place, { passive: true });
+        window.parent.addEventListener('resize', place);
+        cleanup = () => {
+          window.parent.removeEventListener('scroll', place);
+          window.parent.removeEventListener('resize', place);
+        };
+      }
+    } catch (error) { /* 忽略 */ }
+    return cleanup;
   },
 
   /* 🚫 分组折叠已取消：保留这两个方法只为兼容旧调用，不再做任何折叠动作 */

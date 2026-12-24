@@ -56,7 +56,7 @@ function blankMeetData() {
 
 function readMeetData() {
   try {
-    const data = Store.read(MEET_STORAGE_KEY, null);
+    const data = MeetModel.readCurrent();
     if (!data) return blankMeetData();
     if (typeof data !== 'object' || Array.isArray(data)) return blankMeetData();
     return { ...blankMeetData(), ...data };
@@ -321,8 +321,12 @@ function reloadRefereePage() {
 /** 把旧格式的裁判员数据升级成新格式（仅内存，不写回 Store/云端；用户保存时才落盘） */
 async function migrateLegacyReferees(dict) {
   try {
-    const latest = readMeetData();
-    Store.patchMemory(MEET_STORAGE_KEY, { ...latest, referees: dict });
+    const box = MeetModel.readContainer();
+    const id = MeetModel.activeMeetId(box);
+    const idx = box.meets.findIndex(meet => meet.id === id);
+    if (idx < 0) return;
+    box.meets[idx] = { ...box.meets[idx], referees: dict };
+    Store.patchMemory(MEET_STORAGE_KEY, box);
   } catch (error) {
     console.warn('裁判员数据格式升级失败（不影响使用，保存时会一起升级）', error);
   }
@@ -352,9 +356,9 @@ async function saveReferees() {
   try {
     let result = null;
     if (typeof Store.writeCritical === 'function') {
-      result = await Store.writeCritical(MEET_STORAGE_KEY, updated, { label: '裁判员安排' });
+      result = await MeetModel.writeCurrentCritical(updated, { label: '裁判员安排' });
     } else {
-      Store.write(MEET_STORAGE_KEY, updated);
+      MeetModel.writeCurrent(updated);
     }
     if (result && result.ok === false) {
       showToast(`裁判员安排已存在本机，但同步到云端失败：${result.error || '未知错误'}`, 'error');

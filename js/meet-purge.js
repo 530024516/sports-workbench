@@ -37,32 +37,13 @@ function meetPurgeSummary() {
   });
 }
 
-/** 把「危险区」横条插到页面顶部（页面 JS 渲染完再插，用 MutationObserver 兜一次） */
+/** 赛事工作区已移除「数据管理 / 清空本次运动会所有数据」入口，本文件仅作兼容保留，不再挂载任何 UI */
 function mountMeetPurgeZone() {
-  const host = document.getElementById('page-content');
-  if (!host || document.getElementById('meetPurgeZone')) return;
-  const zone = document.createElement('div');
-  zone.id = 'meetPurgeZone';
-  zone.className = 'meet-purge-zone';
-  zone.innerHTML = `
-    <div class="meet-purge-text">
-      <strong>🧨 数据管理</strong>
-      <span>换一届运动会前请先清空上一届：报名、预分组、赛程、成绩排名会一起删除，不可恢复。</span>
-    </div>
-    <button data-admin-only class="meet-purge-btn" type="button" onclick="requestMeetPurge()">一键清空本次运动会所有数据</button>
-  `;
-  host.prepend(zone);
+  document.getElementById('meetPurgeZone')?.remove();
 }
 
 function watchMeetPurgeZone() {
   mountMeetPurgeZone();
-  const host = document.getElementById('page-content');
-  if (!host || typeof MutationObserver === 'undefined') return;
-  const observer = new MutationObserver(() => {
-    mountMeetPurgeZone();
-    if (document.getElementById('meetPurgeZone')) observer.disconnect();
-  });
-  observer.observe(host, { childList: true, subtree: false });
 }
 
 /** 第一次确认：列出要删什么，要求手动输入「清空运动会」 */
