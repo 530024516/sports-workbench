@@ -178,10 +178,6 @@ function isNonRetryableBusinessError(error) {
 // 后端还在冷启动读取时，浏览器绝不能先 abort（现象：Network canceled / 0 kB）。
 const REQUEST_TIMEOUT = 60000;
 const READ_REQUEST_TIMEOUT = 60000;
-// 冷启动等待云端的上限：与读取预算对齐，到点就先出界面，绝不让页面无限期卡在加载动画
-const COLD_START_TIMEOUT = READ_REQUEST_TIMEOUT;
-// 冷启动等待超过这个时间就提示"服务端在冷启动"，避免用户以为卡死
-const SLOW_HINT_DELAY = 6000;
 // 迁移导入要走 /api/data 大 payload POST，同样用 60 秒上限
 const IMPORT_TIMEOUT = 60000;
 // 🗑️ 清空大表（几千行循环 DELETE）比普通请求慢得多：单独放宽到 120 秒，
@@ -530,28 +526,27 @@ const Store = {
       this._finishStart();
       return this.mode;
     }
+    /* 📈 全局加载体验：主工作台所有页面先用本地缓存 / 局部空状态立即渲染，
+       云端 GET 一律后台静默拉取，绝不再弹全屏「正在从云端同步数据…」遮罩、
+       绝不阻塞切页与输入。空本地快照的反推保护由 BOOT_GUARDED_KEYS + _cloudReady
+       闸门独立负责（_persistSafely / _persist），与何时 _finishStart() 无关。 */
+    const bootBackgroundSync = () => {
+      this._showLoading();
+      this._syncPromise = Promise.resolve(this.sync({ attempts: 1 }))
+        .catch(error => {
+          console.warn('[Store] 后台同步失败，已静默降级本地缓存：', error?.message || error);
+          return { ok: false, changed: [], reason: error?.message || String(error) };
+        })
+        .finally(() => this._hideLoading());
+    };
+    this._finishStart();
     try {
       if ((hasCache || restored) && !hasEmptyGuardedKey) {
-        // ① 有缓存且关键键都有内容：先让页面用本地数据立即渲染
-        this._finishStart();
-        // ② 页面先用缓存画出来，后台同步挪到空闲期（Vercel 上不会被冷启动拖住交互）
-        this.deferIdle(() => { this._syncPromise = this.sync(); }, 500);
+        // ① 有缓存且关键键都有内容：先渲染，空闲期再静默拉取云端
+        this.deferIdle(bootBackgroundSync, 500);
       } else {
-        // ③ 冷启动：没有任何本地缓存，才等云端（只试 1 次，先让页面出来）
-        this._showLoading();
-        try {
-          this._syncPromise = this._syncWithRetry({ timeout: COLD_START_TIMEOUT, silent: false, attempts: 1 });
-          await this._syncPromise;
-        } catch (error) {
-          // 冷启动失败：先用空白界面，交给后台带重试的同步继续拉，不让用户干等
-          this.lastError = error;
-          this._markDisconnected(error, false);
-        }
-        this._hideLoading();
-        this._finishStart();
-        if (this.cloudState !== 'on') {
-          this.deferIdle(() => { this._syncPromise = this.sync(); }, 500);
-        }
+        // ② 冷启动 / 本地关键键为空：本地先出界面，云端立刻在后台拉（不 await）
+        bootBackgroundSync();
       }
     } catch (error) {
       console.error('[Store] 初始化失败，已回退到本地存储', error);
@@ -559,7 +554,6 @@ const Store = {
       this.cloudState = 'off';
       this.mode = 'local';
       this._hideLoading();
-      this._finishStart();
     }
     return this.mode;
   },
@@ -5241,39 +5235,34 @@ const Store = {
     return removed;
   },
 
-  /** 冷启动加载动画 */
+  /** 极轻量顶部细进度条：只提示后台正在同步，绝不弹全屏遮罩/泛白 loading */
   _showLoading() {
-    // 移动端扫码页用轻量骨架屏，绝不弹全屏「正在从云端同步数据…」
-    if (typeof window !== 'undefined' && window.__MEET_MOBILE__) return;
-    if (typeof document === 'undefined' || !document.body || this._loadingNode) return;
+    if (typeof document === 'undefined' || !document.body
+      || typeof document.createElement !== 'function') return;
+    // 顺手清掉旧版本可能残留的全屏遮罩，但绝不新建
+    if (typeof document.getElementById === 'function') {
+      try { document.getElementById('store-loading')?.remove(); } catch (error) { /* 忽略 */ }
+    }
+    if (this._loadingNode) return;
     const node = document.createElement('div');
-    node.id = 'store-loading';
-    node.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;'
-      + 'align-items:center;justify-content:center;gap:14px;background:rgba(255,255,255,.94);'
-      + 'color:#444;font-size:14px;font-family:inherit;';
-    node.innerHTML = '<div style="width:36px;height:36px;border:3px solid #E85D04;'
-      + 'border-top-color:transparent;border-radius:50%;animation:store-spin .8s linear infinite;"></div>'
-      + '<div id="store-loading-text">正在从云端同步数据…</div>'
-      + '<style>@keyframes store-spin{to{transform:rotate(360deg)}}</style>';
+    node.id = 'store-sync-progress';
+    if (typeof node.setAttribute === 'function') node.setAttribute('aria-hidden', 'true');
+    node.style.cssText = 'position:fixed;left:0;right:0;top:0;height:2px;z-index:9998;'
+      + 'pointer-events:none;overflow:hidden;background:transparent;';
+    node.innerHTML = '<style>@keyframes store-sync-slide{0%{transform:translateX(-100%)}'
+      + '100%{transform:translateX(100%)}}</style><div style="width:35%;height:100%;'
+      + 'background:linear-gradient(90deg,transparent,#E85D04,transparent);'
+      + 'animation:store-sync-slide 1.4s ease-in-out infinite;"></div>';
     document.body.appendChild(node);
     this._loadingNode = node;
-
-    // 超过 6 秒还没回来，提示是服务端冷启动，避免用户以为卡死（超时上限 20 秒）
-    this._slowHintTimer = setTimeout(() => {
-      const text = typeof document.getElementById === 'function'
-        ? document.getElementById('store-loading-text')
-        : null;
-      if (text) text.textContent = '云端服务正在启动（首次访问可能稍慢，最多等待 20 秒）…';
-    }, SLOW_HINT_DELAY);
   },
 
   _hideLoading() {
-    if (this._slowHintTimer) {
-      clearTimeout(this._slowHintTimer);
-      this._slowHintTimer = null;
+    if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+      try { document.getElementById('store-loading')?.remove(); } catch (error) { /* 忽略 */ }
     }
     if (!this._loadingNode) return;
-    this._loadingNode.remove();
+    try { this._loadingNode.remove?.(); } catch (error) { /* 忽略 */ }
     this._loadingNode = null;
   },
 
