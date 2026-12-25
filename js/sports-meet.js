@@ -251,15 +251,19 @@ function submitMeetForm(event) {
   }
 }
 
-function deleteMeetWithConfirm(id) {
+async function deleteMeetWithConfirm(id) {
   const meet = MeetModel.getMeet(id);
   if (!meet) return;
   if (!window.confirm(`确定删除赛事「${meet.name}」吗？该赛事的报名、赛程、成绩与裁判员数据将一并删除，其它赛事不受影响。`)) return;
   if (!window.confirm('请再次确认：此操作不可恢复，确定要删除这一届赛事吗？')) return;
-  const res = MeetModel.deleteMeet(id);
+  const res = MeetModel.deleteMeet(id, { confirmCloud: true });
   if (!res.ok) { showMeetToast(res.reason || '删除失败', 'error'); return; }
-  showMeetToast(`赛事「${meet.name}」已删除`);
   renderMeetList();
+  /* ⛔ 只有云端也确认删除后才提示「已删除」：避免本地删掉、数据库仍在的假成功 */
+  const cloudOk = typeof Store !== 'undefined' && typeof Store.clearCloudConfirmed === 'function'
+    ? await Store.clearCloudConfirmed(MeetModel.KEY) : true;
+  if (cloudOk) showMeetToast(`赛事「${meet.name}」已删除`);
+  else showMeetToast(`赛事「${meet.name}」本地已删除，但云端尚未确认删除，请检查网络/版本后重试`, 'error');
 }
 
 function createSampleMeet() {

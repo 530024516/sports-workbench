@@ -380,7 +380,15 @@
     if (!id) return { ok: false, error: '请先创建或选择一场赛事', localSaved: true };
     const idx = box.meets.findIndex(meet => meet.id === id);
     if (idx < 0) return { ok: false, error: '当前赛事不存在或已被删除', localSaved: true };
-    const nextMeet = normalizeMeet({ ...box.meets[idx], ...(data || {}), id, updatedAt: nowISO() });
+    const prevMeet = box.meets[idx];
+    const nextMeet = normalizeMeet({ ...prevMeet, ...(data || {}), id, updatedAt: nowISO() });
+    /* 🛡️ 非报名设置不得因为传入 data 的 undefined / 空壳而丢失 */
+    ['groups', 'units', 'events', 'referees', 'qrTokens', 'qrRegistrationEnabled', 'rules',
+      'name', 'startDate', 'endDate', 'location', 'laneCount', 'eventFormats'].forEach(field => {
+      if ((data || {})[field] === undefined && prevMeet[field] !== undefined) {
+        nextMeet[field] = prevMeet[field];
+      }
+    });
     const nextContainer = {
       version: CONTAINER_VERSION,
       currentMeetId: id,
@@ -563,19 +571,25 @@
    * noClearChannel=true：这是一次保留容器的结构性覆写，绝不能走整键 _persistClear()。
    */
   async function clearCurrentRegistrations(options = {}) {
-    /* 写前先从云端权威拉取最新容器：旧标签页 / iframe 的内存缓存可能还停在别人
-       新增组别之前的版本，直接拿旧快照清空报名再高 rev 覆写，会把新组别一起抹掉。
-       只发 GET，不推送本地任何旧数据；失败时继续走本地并交给 Store 的版本仲裁兜底。 */
-    if (typeof Store !== 'undefined' && typeof Store.pullCloudOnly === 'function'
-      && Store.cloudState !== 'off') {
-      try { await Store.pullCloudOnly([KEY]); }
-      catch (error) { console.warn('[MeetModel] 清空报名前拉取云端失败，继续基于本地最新数据：', error); }
+    /* ⛔ 这里【绝不调用 Store.pullCloudOnly()】：只读拉取会带来 _applyCloud →
+       store:sync → 重绘的回声链，与写入互相触发形成循环。
+       改为静默刷新云端基底（只更新 _lastCloudValues，不派发、不重绘），
+       再由 writeCurrentCritical → Store.writeCritical 的 _reconcileStructuralClear
+       基于云端最新组别/单位/项目合并，绝不会用旧快照抹掉别人刚加的组别。 */
+    if (typeof Store !== 'undefined' && typeof Store.refreshCloudBaseline === 'function') {
+      await Store.refreshCloudBaseline([KEY]);
     }
     const latest = readCurrent(options);
     if (!latest) return { ok: false, error: '请先创建或选择一场赛事' };
     /* 浅合并字段更新：在「最新」meet 副本上只覆盖报名派生字段，
        完整保留 groups / units / events / referees / qrTokens / 规则 / 日期地点等非报名数据。 */
-    const cleared = { ...latest };
+    const box = readContainer();
+    const currentBase = box.meets.find(meet => String(meet.id) === String(latest.id)) || {};
+    const cleared = { ...currentBase, ...latest };
+    ['groups', 'units', 'events', 'referees', 'qrTokens', 'qrRegistrationEnabled', 'rules',
+      'name', 'startDate', 'endDate', 'location', 'laneCount', 'eventFormats'].forEach(field => {
+      if (currentBase[field] !== undefined && cleared[field] === undefined) cleared[field] = currentBase[field];
+    });
     const derived = {
       athletes: [], registrations: [], heats: [], schedule: null, results: {},
     };
@@ -596,7 +610,7 @@
   }
 
   /** 删除一场赛事：只移除该赛事数据，其它赛事完全不受影响 */
-  function deleteMeet(id) {
+  function deleteMeet(id, options = {}) {
     const box = readContainer();
     const idx = box.meets.findIndex(meet => meet.id === id);
     if (idx < 0) return { ok: false, reason: '赛事不存在' };
@@ -604,7 +618,11 @@
     const currentMeetId = box.currentMeetId === id ? (meets[0]?.id || '') : box.currentMeetId;
     const nextContainer = { version: CONTAINER_VERSION, currentMeetId, meets };
     // force=true：用户已二次确认删除整场赛事，允许 meets 数组减少
-    writeContainer(nextContainer, { force: true });
+    // confirmCloud=true：由调用方 await Store.clearCloudConfirmed() 拿到云端确认结果再提示成功
+    writeContainer(nextContainer, {
+      force: true,
+      ...(options.confirmCloud === true ? { push: false } : {}),
+    });
     return { ok: true, container: nextContainer };
   }
 

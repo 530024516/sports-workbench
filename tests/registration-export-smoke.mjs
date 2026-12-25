@@ -441,5 +441,194 @@ await test('⑭ 云端同步：首轮核心表、启动保护、后端截断/旧
   assert.ok(verdict.stale && verdict.reason === 'truncated', '后端应拒绝被截断的旧快照');
 });
 
+await test('⑮ 按单位宽表：参赛单位/性别/学号/组别/20 名运动员与报名摘要全量导入', () => {
+  const meet = {
+    ...baseMeet.meets[0],
+    rules: { maxEventsPerPerson: 2, maxPerUnitPerEvent: 30, maxTeamsPerEvent: 1 },
+    events: [
+      { id: 'e1', name: '50米', type: 'track', participation: 'individual' },
+      { id: 'e2', name: '100米', type: 'track', participation: 'individual' },
+      { id: 'e3', name: '沙包掷远', type: 'field', participation: 'individual' },
+    ],
+    groups: [
+      { id: 'g1', name: '一二年级' }, { id: 'g2', name: '三四年级' }, { id: 'g3', name: '五六年级' },
+    ],
+    units: [], athletes: [], registrations: [],
+  };
+  const { ctx } = createEnv({ pe_sports_meet_v1: { version: 2, currentMeetId: 'm1', meets: [meet] } });
+  const rows = [
+    ['2026秋季校运会 · 报名表（每人限报 2 项，每项限报 30 人）'],
+    ['参赛单位：二年级1'],
+    ['姓名', '参赛类别', '学号', '50米', '100米', '沙包掷远'],
+  ];
+  for (let i = 1; i <= 20; i++) {
+    rows.push([`学生${i}`, i % 2 ? '男' : '女', `20260${String(i).padStart(2, '0')}`, '1', '1', '']);
+  }
+  const full = rows.slice(2);
+  full.preamble = rows.slice(0, 2);
+  full.prefilledUnit = '二年级1';
+  full.meetTitle = rows[0][0];
+  const report = ctx.RegistrationManager.parseUploadedRegistrationSheet(full, []);
+  assert.equal(report.errors.length, 0, JSON.stringify(report.errors));
+  assert.equal(report.athletes.length, 20);
+  assert.equal(report.registrations.length, 40, '每人 2 项，共 40 条报名');
+  assert.equal(report.units.length, 1);
+  assert.equal(report.units[0].name, '二年级1');
+  assert.equal(report.units[0].groupId, 'g1', '自动归入「一二年级」');
+  assert.ok(report.athletes.every(a => a.unit === '二年级1' && a.teamName === '二年级1'
+    && a.unitName === '二年级1' && a.className === '二年级1' && a.class === '二年级1'));
+  assert.equal(report.athletes[0].gender, 'male');
+  assert.equal(report.athletes[1].gender, 'female');
+  assert.equal(report.athletes[0].studentNo, '2026001');
+  assert.ok(!report.warnings.some(w => w.includes('未匹配到组别')), '组别应自动识别：' + report.warnings.join('；'));
+});
+
+await test('⑯ 性别分项「男子50米/女子50米」按性别匹配，未知项目给出提示', () => {
+  const meet = {
+    ...baseMeet.meets[0],
+    events: [
+      { id: 'em', name: '男子50米', type: 'track', participation: 'individual', gender: 'male' },
+      { id: 'ef', name: '女子50米', type: 'track', participation: 'individual', gender: 'female' },
+      { id: 'e3', name: '100米', type: 'track', participation: 'individual', gender: 'mixed' },
+      { id: 'e4', name: '女子跳远', type: 'field', participation: 'individual', gender: 'female' },
+    ],
+    units: [{ id: 'u1', name: '二年级1班', groupId: 'g1' }],
+    groups: [{ id: 'g1', name: '一二年级' }],
+    athletes: [], registrations: [],
+  };
+  const { ctx } = createEnv({ pe_sports_meet_v1: { version: 2, currentMeetId: 'm1', meets: [meet] } });
+  const rows = [
+    ['姓名', '参赛类别', '学号', '50米', '100米', '未知项目', '女子跳远'],
+    ['张三', '男', '1', '1', '1', '1', '1'],
+    ['李四', '女', '2', '1', '1', '', '1'],
+  ];
+  const report = ctx.RegistrationManager.parseRegistrationSheet(rows);
+  assert.equal(report.errors.length, 0);
+  const zs = report.registrations.filter(r => r.athleteId === report.athletes[0].id);
+  const ls = report.registrations.filter(r => r.athleteId === report.athletes[1].id);
+  assert.ok(zs.some(r => r.eventName === '男子50米' && r.projectId === 'em' && r.genderGroup === 'male'));
+  assert.ok(ls.some(r => r.eventName === '女子50米' && r.projectId === 'ef' && r.genderGroup === 'female'));
+  assert.ok(zs.some(r => r.eventName === '100米' && r.projectId === 'e3'));
+  assert.ok(!zs.some(r => r.eventName === '女子跳远'), '男运动员不能报女子项目');
+  assert.ok(report.issues.some(msg => msg.includes('不能报名')), '性别错配应给出提示');
+  assert.ok(report.warnings.some(msg => msg.includes('未知项目') && msg.includes('不存在')), '未知项目列应提示');
+});
+
+await test('⑰ 重新导出该单位报名表再导入：运动员、单位、性别、学号、报名与接力完全一致', () => {
+  const meet = {
+    ...baseMeet.meets[0],
+    events: [
+      ...baseMeet.meets[0].events,
+      { id: 'e4', name: '跳远', type: 'field', participation: 'individual' },
+    ],
+    rules: { maxEventsPerPerson: 2, maxPerUnitPerEvent: 3, maxTeamsPerEvent: 1 },
+    units: [{ id: 'u1', name: '二年级1', groupId: 'g1' }],
+    groups: [{ id: 'g1', name: '一二年级' }],
+    athletes: [
+      { id: 'a1', name: '张三', gender: 'male', unitId: 'u1', unitName: '二年级1', className: '二年级1', studentNo: '20260101', groupId: 'g1' },
+      { id: 'a2', name: '李四', gender: 'female', unitId: 'u1', unitName: '二年级1', className: '二年级1', studentNo: '20260102', groupId: 'g1' },
+      { id: 'a3', name: '王五', gender: 'male', unitId: 'u1', unitName: '二年级1', className: '二年级1', studentNo: '20260103', groupId: 'g1' },
+    ],
+    registrations: [],
+  };
+  const { ctx } = createEnv({ pe_sports_meet_v1: { version: 2, currentMeetId: 'm1', meets: [meet] } });
+  const RM = ctx.RegistrationManager;
+  const workbook = ctx.buildUnitRegistrationWorkbook({
+    meet, unit: meet.units[0], events: meet.events, athletes: meet.athletes,
+  });
+  const personal = workbook.sheets[0];
+  const nameCol = personal.rows[2].indexOf('姓名');
+  const categoryCol = personal.rows[2].indexOf('参赛类别');
+  const studentCol = personal.rows[2].indexOf('学号');
+  const m100 = personal.rows[2].indexOf('100米');
+  const longJump = personal.rows[2].indexOf('跳远');
+  // 模拟老师填写：张三报 100米+跳远，李四报 100米，王五报 跳远
+  personal.rows[3][m100] = '1'; personal.rows[3][longJump] = '1';
+  personal.rows[4][m100] = '√';
+  personal.rows[5][longJump] = '1';
+  assert.equal(personal.rows[1][0], '参赛单位：二年级1');
+  assert.equal(personal.rows[2][nameCol], '姓名');
+  const detected = RM.detectDataStartRow(personal.rows, '姓名');
+  const rows = personal.rows.slice(detected.index);
+  rows.headerRow = detected.index;
+  rows.preamble = personal.rows.slice(0, detected.index);
+  const meta = RM.extractSheetPreamble(rows.preamble);
+  rows.prefilledUnit = meta.prefilledUnit;
+  rows.meetTitle = meta.meetTitle;
+  const relay = workbook.sheets[1];
+  const relayDetected = RM.detectDataStartRow(relay.rows, '项目');
+  const relayRows = relay.rows.slice(relayDetected.index);
+  relayRows.headerRow = relayDetected.index;
+  relayRows[1][1] = '二年级1'; // 接力与集体：1队填二年级1
+  const report = RM.parseUploadedRegistrationSheet(rows, relayRows);
+  assert.equal(report.errors.length, 0, JSON.stringify(report.errors));
+  assert.equal(report.athletes.length, 3);
+  assert.ok(report.athletes.every(a => a.unitName === '二年级1' && a.className === '二年级1' && ['male', 'female'].includes(a.gender)));
+  assert.equal(report.athletes[0].studentNo, '20260101');
+  assert.equal(report.registrations.filter(r => r.eventName === '100米' && !r.isTeamEvent).length, 2);
+  assert.equal(report.registrations.filter(r => r.eventName === '跳远' && !r.isTeamEvent).length, 2);
+  assert.ok(report.registrations.some(r => r.eventName === '4×100米接力' && r.isTeamEvent && r.teamName === '二年级1'));
+  assert.ok(report.registrations.every(r => !r.isTeamEvent || r.eventName === '4×100米接力'), '接力单独标记，不混入个人项目');
+});
+
+await test('⑱ 旧版扁平模板仍兼容：班级/项目/组别/选手1..6 正常解析并写入单位与报名', () => {
+  const emptyMeet = { ...baseMeet.meets[0], units: [], groups: [], athletes: [], registrations: [] };
+  const { ctx } = createEnv({ pe_sports_meet_v1: { version: 2, currentMeetId: 'm1', meets: [emptyMeet] } });
+  const rows = [
+    ['班级', '教练/班主任', '项目', '组别', '选手1', '选手2', '选手3'],
+    ['二年级1班', '王老师', '100米', '男子', '张三', '李四', ''],
+    ['二年级1班', '王老师', '100米', '女子', '王五', '', ''],
+    ['二年级1班', '王老师', '跳远', '男子', '张三', '', ''],
+  ];
+  rows.headerRow = 0;
+  rows.preamble = [];
+  const report = ctx.RegistrationManager.parseUploadedRegistrationSheet(rows, []);
+  assert.equal(report.errors.length, 0, JSON.stringify(report.errors));
+  assert.equal(report.athletes.length, 3);
+  assert.ok(report.athletes.every(a => a.className === '二年级1班' && a.unitName === '二年级1班'));
+  assert.equal(report.athletes.find(a => a.name === '王五').gender, 'female');
+  assert.equal(report.registrations.filter(r => r.eventName === '100米').length, 3);
+  assert.equal(report.registrations.filter(r => r.eventName === '跳远').length, 1);
+});
+
+await test('⑲ 已删除单位「2.1」残留在接力表时不得复活成幽灵单位', () => {
+  const meet = {
+    ...baseMeet.meets[0],
+    events: [
+      ...baseMeet.meets[0].events,
+      { id: 'e4', name: '4×100米接力', type: 'track', participation: 'team' },
+    ],
+    rules: { maxEventsPerPerson: 2, maxPerUnitPerEvent: 3, maxTeamsPerEvent: 1 },
+    units: [{ id: 'u1', name: '二年级1', groupId: 'g1' }],
+    groups: [{ id: 'g1', name: '一二年级' }],
+    athletes: [
+      { id: 'a1', name: '张三', gender: 'male', unitId: 'u1', unitName: '二年级1', className: '二年级1', groupId: 'g1' },
+    ],
+    registrations: [],
+  };
+  const { ctx } = createEnv({ pe_sports_meet_v1: { version: 2, currentMeetId: 'm1', meets: [meet] } });
+  const RM = ctx.RegistrationManager;
+  const workbook = ctx.buildUnitRegistrationWorkbook({
+    meet, unit: meet.units[0], events: meet.events, athletes: meet.athletes,
+  });
+  const personal = workbook.sheets[0];
+  const detected = RM.detectDataStartRow(personal.rows, '姓名');
+  const rows = personal.rows.slice(detected.index);
+  rows.headerRow = detected.index;
+  rows.preamble = personal.rows.slice(0, detected.index);
+  const meta = RM.extractSheetPreamble(rows.preamble);
+  rows.prefilledUnit = meta.prefilledUnit;
+  const relay = workbook.sheets[1];
+  const relayDetected = RM.detectDataStartRow(relay.rows, '项目');
+  const relayRows = relay.rows.slice(relayDetected.index);
+  relayRows[1][1] = '2.1'; // 已删除单位残留在接力「4×100米接力」1队
+  const report = RM.parseUploadedRegistrationSheet(rows, relayRows);
+  assert.equal(report.errors.length, 0, JSON.stringify(report.errors));
+  assert.ok(!report.units.some(u => u.name === '2.1'), '已删除单位不得被接力表重建');
+  assert.ok(report.issues.some(msg => msg.includes('2.1') && msg.includes('未找到对应运动员')),
+    `应给出接力单位无对应运动员的提醒：${JSON.stringify(report.issues)}`);
+  assert.ok(!report.registrations.some(r => r.isTeamEvent && r.teamName === '2.1'));
+});
+
 if (results.some(r => !r.ok)) process.exit(1);
 console.log(`报名表导出回归 ${results.length} 项全部通过`);

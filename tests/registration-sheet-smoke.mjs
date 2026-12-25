@@ -20,7 +20,7 @@ function createEnv(initial = {}) {
     patchMemory: (key, value) => { storage.set(key, JSON.stringify(value)); return value; },
     onReady: cb => { cb(); return () => {}; },
   };
-  const ctx = vm.createContext({ console, Store, Date, Math, JSON, Object, Array, String, Number, Set, Map, Promise, Error, URLSearchParams });
+  const ctx = vm.createContext({ console, Store, Date, Math, JSON, Object, Array, ArrayBuffer, Uint8Array, String, Number, Set, Map, Promise, Error, URLSearchParams });
   ctx.globalThis = ctx;
   ctx.window = ctx;
   const documentStub = {
@@ -92,6 +92,82 @@ await test('③ 校验：班级编号 202601 解析为一年级1班，性别 1/2
   const report = RM.parseRegistrationSheet(rows);
   assert.equal(report.athletes[0].className, '一年级1班');
   assert.equal(report.athletes[0].gender, 'female');
+});
+
+await test('④ detectDataStartRow 自动跳过标题/说明/空行，识别 A3 表头', () => {
+  const { RM } = createEnv({ pe_sports_meet_v1: baseMeet });
+  const rows = [
+    ['2027春季校运会报名登记表'],                       // A1 大标题合并行
+    ['填写说明：个人项目填1，接力填单位名'],            // A2 说明行
+    [],
+    ['单位', '班级', '姓名*', '性别', '学号', '50米', '跳远'], // A4 表头（index 3）
+    ['五年级1班', '五年级1班', '张三', '1', '20240101', '1', ''],
+  ];
+  const detected = RM.detectDataStartRow(rows);
+  assert.equal(detected.index, 3, '应跳过标题/说明/空行定位到表头行');
+  assert.equal(detected.reason, 'matched');
+  assert.equal(RM.normalizeHeaderCell('姓 名*'), '姓名');
+  assert.equal(RM.normalizeHeaderCell('姓名（必填）'), '姓名');
+  assert.equal(RM.normalizeHeaderCell('NAME'), 'name');
+  const report = RM.parseRegistrationSheet(rows.slice(detected.index), { headerRow: detected.index });
+  assert.equal(report.errors.length, 0);
+  assert.equal(report.athletes[0].name, '张三');
+  assert.equal(report.registrations.filter(r => r.eventName === '50米').length, 1);
+});
+
+await test('⑤ 表头去空格/大小写/星号兼容，且缺姓名列给出具体行号提示', () => {
+  const { RM } = createEnv({ pe_sports_meet_v1: baseMeet });
+  const rows = [
+    ['2027春季校运会'],
+    ['单位', '班 级', '姓 名（必填）', '性别', '学号', '50米'],
+    ['五年级1班', '五年级1班', '张三', '1', '20240101', '1'],
+  ];
+  assert.equal(RM.detectDataStartRow(rows).index, 1);
+  const ok = RM.parseRegistrationSheet(rows.slice(1), { headerRow: 1 });
+  assert.equal(ok.errors.length, 0, JSON.stringify(ok.errors));
+  assert.equal(ok.athletes[0].name, '张三');
+
+  const bad = RM.parseRegistrationSheet(rows.slice(1), { headerRow: 1 });
+  const noName = [['2027春季校运会'], ['单位', '班级', '性别'], ['五年级1班', '五年级1班', '1']];
+  const err = RM.parseRegistrationSheet(noName.slice(1), { headerRow: 1 });
+  assert(err.errors[0].includes('未找到姓名列') && err.errors[0].includes('第2行'), err.errors[0]);
+  assert.equal(bad.errors.length, 0);
+});
+
+await test('⑥ readSheetRows 对 CSV 前置标题行同样定位表头', () => {
+  const { RM } = createEnv({ pe_sports_meet_v1: baseMeet });
+  const csv = '\ufeff2027春季校运会报名名单\n填写说明：必填项带星号\n单位,班级,姓名*,性别,学号,50米\n五年级1班,五年级1班,张三,1,20240101,1\n';
+  const rows = RM.readSheetRows({ name: 'roster.csv' }, csv);
+  assert.equal(rows.headerRow, 2);
+  assert.equal(rows[0][2], '姓名*');
+  assert.equal(rows.length, 2);
+});
+
+await test('⑦ Excel 解析：A3 表头检测后把起始行索引传给 sheet_to_json 的 range', () => {
+  const { ctx, RM } = createEnv({ pe_sports_meet_v1: baseMeet });
+  const fullRows = [
+    ['2027春季校运会报名登记表'],              // A1 大标题合并行
+    ['填写说明：个人项目填1'],                 // A2 说明行
+    ['单位', '班级', '姓名*', '性别', '学号', '50米'], // A3 表头（index 2）
+    ['五年级1班', '五年级1班', '张三', '1', '20240101', '1'],
+  ];
+  let capturedRange = null;
+  ctx.XLSX = {
+    read: () => ({ Sheets: { Sheet1: {} }, SheetNames: ['Sheet1'] }),
+    utils: {
+      sheet_to_json: (_sheet, options = {}) => {
+        if (options.range !== undefined) capturedRange = options.range;
+        return options.range === undefined ? fullRows : fullRows.slice(options.range);
+      },
+    },
+  };
+  const rows = RM.readSheetRows({ name: 'roster.xlsx' }, new ArrayBuffer(8));
+  assert.equal(capturedRange, 2, 'range 应为检测到的表头起始行索引 2（Excel 第 3 行）');
+  assert.equal(rows.headerRow, 2);
+  assert.equal(rows[0][2], '姓名*');
+  const report = RM.parseRegistrationSheet(rows, { headerRow: rows.headerRow });
+  assert.equal(report.errors.length, 0);
+  assert.equal(report.athletes[0].name, '张三');
 });
 
 const failed = results.filter(item => !item.ok);

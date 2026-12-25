@@ -24,6 +24,10 @@
   let importing = false;  // 导入中防重复点击（文件选择与校验/写入全程互斥）
   let lastSyncedMeetHash = '';
   let athleteModal = null; // { editId, events, showAll, selected:Set<normalizedName>, existingRegs:[] }
+  /* 🛑 清空报名双重闸门：clearModalArmed 仅由用户点击【清空所有报名】置位，
+     clearingRegistrations 为单次执行锁，杜绝初始化/重绘/旧弹窗/事件委托误触与连点。 */
+  let clearModalArmed = false;
+  let clearingRegistrations = false;
 
   function escapeHTML(value) {
     return String(value ?? '').replace(/[&<>"']/g, char => ({
@@ -33,6 +37,103 @@
 
   function toast(message, type = 'success') {
     if (typeof showToast === 'function') showToast(message, type);
+  }
+
+  /** 全角英数/符号转半角 */
+  function toHalfWidth(value) {
+    return String(value ?? '').replace(/[！-～]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+  }
+
+  /** 表头单元格归一化：全角半角兼容、去空格、去必填星号/括号、去冒号、大小写不敏感 */
+  function normalizeHeaderCell(value) {
+    return toHalfWidth(value)
+      .replace(/[\s\u3000]/g, '')
+      .replace(/[＊*]/g, '')
+      .replace(/[（(](必填|必填项|必选|必输)[）)]/g, '')
+      .replace(/[:：]/g, '')
+      .trim()
+      .toLowerCase();
+  }
+
+  /** 项目列名归一化：全角半角、乘号、空格、括号说明、星号、大小写全部兼容 */
+  function normalizeEventColumnName(value) {
+    return toHalfWidth(value)
+      .replace(/[×✕]/g, 'x')
+      .replace(/[\s\u3000]/g, '')
+      .replace(/[（(][^）)]*[）)]/g, '')
+      .replace(/[＊*]/g, '')
+      .replace(/[:：]/g, '')
+      .trim()
+      .toLowerCase();
+  }
+
+  /** 去掉项目名里的性别前缀，便于「男子50米/女子50米」与表头「50米」互相匹配 */
+  function stripGenderEventPrefix(value) {
+    return normalizeEventColumnName(value).replace(/^(男子|女子|男生|女生|男女混合|混合|男|女)/, '');
+  }
+
+  /** 读取表头之前的标题/说明行：提取「参赛单位：xxx」与赛事名称 */
+  function extractSheetPreamble(rows) {
+    let prefilledUnit = '';
+    let meetTitle = '';
+    (Array.isArray(rows) ? rows : []).forEach(row => {
+      if (!Array.isArray(row)) return;
+      row.forEach(cell => {
+        const text = String(cell ?? '').trim();
+        if (!text || /^填写说明|^注意/.test(text)) return;
+        if (!meetTitle) meetTitle = text;
+        const match = text.match(/(?:参赛单位|单位|班级)\s*[:：]\s*(.+)/);
+        if (match && !prefilledUnit) prefilledUnit = match[1].trim();
+      });
+    });
+    return { prefilledUnit, meetTitle };
+  }
+
+  /** 报名单元格标记为「已报名」的写法 */
+  function isMarkedValue(value) {
+    return ['1', '1.0', '√', '✓', '✔', '是', 'y', 'yes', '对号', '对', '√√'].includes(
+      String(value ?? '').trim().toLowerCase());
+  }
+
+  /** 判断是否为「按单位宽表」登记表（含参赛类别/学号/项目列，或表头前有参赛单位行） */
+  function isWideRegistrationSheet(rows) {
+    const header = Array.isArray(rows?.[0]) ? rows[0] : [];
+    const normalized = header.map(normalizeHeaderCell);
+    if (!normalized.some(cell => cell.includes('姓名'))) return false;
+    const baseKeys = ['姓名', '参赛单位', '单位', '班级', '性别', '参赛类别', '学号', '号码', '编号', '备注', '说明'];
+    const extraProjects = header.filter((_, i) => {
+      const cell = normalized[i];
+      return Boolean(cell) && !baseKeys.some(key => cell === key || cell.includes(key) || key.includes(cell));
+    });
+    return Boolean(rows?.prefilledUnit
+      || normalized.some(cell => cell.includes('参赛类别'))
+      || extraProjects.length);
+  }
+
+  /**
+   * 自动扫描表格，跳过前置大标题行 / 说明行 / 空行，定位真正的数据起始行（表头行）。
+   * 判定口径：以整张表最大列数为分母，有效非空单元格占比 > 70% 的行视为表头；
+   * 合并大标题行通常只有 1 个单元格有值，占比远低于 70%，会被跳过。
+   * 若存在多候选，优先返回包含 keyword（默认「姓名」）的那一行。
+   * @returns {{index:number, reason:string}} index 为 0-based 原始行号，-1 表示未找到
+   */
+  function detectDataStartRow(rows, keyword = '姓名') {
+    const grid = Array.isArray(rows) ? rows : [];
+    const maxCols = grid.reduce((max, row) => Math.max(max, Array.isArray(row) ? row.length : 0), 0);
+    if (!maxCols) return { index: -1, reason: 'empty' };
+    const key = normalizeHeaderCell(keyword);
+    let firstDense = -1;
+    for (let i = 0; i < grid.length; i += 1) {
+      const row = Array.isArray(grid[i]) ? grid[i] : [];
+      const filled = row.filter(cell => String(cell ?? '').trim() !== '').length;
+      if (filled / maxCols <= 0.7) continue;
+      if (firstDense < 0) firstDense = i;
+      if (!key || row.some(cell => normalizeHeaderCell(cell).includes(key))) {
+        return { index: i, reason: 'matched' };
+      }
+    }
+    if (firstDense >= 0) return { index: firstDense, reason: 'no-keyword' };
+    return { index: -1, reason: 'no-header' };
   }
 
   const UNIT_NAME_KEYS = ['unit', 'unitName', 'team', 'teamName', 'className', 'class', 'schoolClass', 'clazz'];
@@ -464,6 +565,7 @@
   }
   function closeModal() {
     athleteModal = null;
+    clearModalArmed = false;
     const root = document.getElementById('registrationManagerModalRoot');
     if (root) root.innerHTML = '';
   }
@@ -518,21 +620,25 @@
         <button class="btn btn-secondary" type="button" data-action="close-modal">取消</button>
         <button class="btn btn-danger-soft" type="button" data-action="confirm-clear-registrations" disabled>我确认，清空所有报名</button>
       </div>`);
+    clearModalArmed = true;
     window.setTimeout(() => document.getElementById('regClearConfirmInput')?.focus(), 30);
   }
 
   async function confirmClearRegistrations(button, event) {
     if (event) { event.preventDefault(); event.stopPropagation(); }
+    /* 双重闸门：只有用户点开「清空所有报名」确认框、填对口令且当前无清空在飞时才允许执行一次 */
+    if (!clearModalArmed || clearingRegistrations) return;
     // 严格校验当前弹窗确实是「清空所有报名」确认框，防止串绑 / 旧监听误触发
     const input = document.getElementById('regClearConfirmInput');
     const modalRoot = document.getElementById('registrationManagerModalRoot');
     if (!input || !modalRoot || !modalRoot.textContent.includes('清空所有报名')) return;
+    if (!button || button.disabled || button.getAttribute('data-action') !== 'confirm-clear-registrations') return;
     if (input.value.trim() !== CLEAR_REGISTRATIONS_CONFIRM) {
       toast(`请输入「${CLEAR_REGISTRATIONS_CONFIRM}」以确认`, 'error');
       input.focus();
       return;
     }
-    if (!button || button.disabled) return;
+    clearingRegistrations = true;
     button.disabled = true;
     button.textContent = '清空中…';
     try {
@@ -540,6 +646,7 @@
       if (!result || result.ok === false) {
         throw new Error(result?.error || '云端写入未确认，请联网后重试');
       }
+      clearModalArmed = false;
       closeModal();
       selectedAthleteIds.clear();
       currentPage = 1;
@@ -553,6 +660,8 @@
       invalidateCache();
       renderTableBody();
       toast(`清空失败：${error?.message || error}（数据未丢失，请联网后重试）`, 'error');
+    } finally {
+      clearingRegistrations = false;
     }
   }
 
@@ -1143,43 +1252,85 @@
       .finally(() => setImportBusy(false));
   }
 
-  /** 导入名单：支持 CSV/Excel，列含 单位/班级/姓名/性别/学号 */
+  /** 统一执行按单位宽表 / 登记表的解析、校验与强一致写入 */
+  async function runSheetImport(rows, buffer, label) {
+    toast('正在校验登记表…', 'info');
+    const relayRows = readNamedSheetRows(buffer, '接力与集体');
+    const beforeUnitNames = new Set(getUnits().map(u => u.name));
+    const report = parseUploadedRegistrationSheet(rows, relayRows);
+    if (report.errors.length) throw new Error(report.errors.slice(0, 5).join('；'));
+    toast('正在写入当前赛事并等待云端版本仲裁…', 'info');
+    const saved = await persistImportPatch({
+      groups: report.groups,
+      units: report.units,
+      athletes: report.athletes,
+      registrations: report.registrations,
+    }, label);
+    const newUnits = getUnits().filter(u => !beforeUnitNames.has(u.name));
+    render();
+    const warnings = Array.isArray(report.warnings) ? report.warnings : [];
+    toast(`${label}完成：${report.athletes.length} 名运动员、${report.registrations.length} 条报名、${getGroups().length} 个组别`
+      + `${newUnits.length ? `，新增 ${newUnits.length} 个单位` : ''}${saved?.offline ? '（已存本机，联网后自动同步）' : ''}`
+      + `${warnings.length ? `；提示：${warnings.slice(0, 2).join('；')}` : ''}`);
+    if (report.issues.length || warnings.length) {
+      toast(`部分报名因校验被拦截或有提醒（共 ${report.issues.length + warnings.length} 条，详情见控制台）`, 'error');
+      console.warn('[报名导入] 校验提醒：', [...warnings, ...report.issues].slice(0, 20));
+    }
+  }
+
+  /** 导入名单：兼容旧版 CSV/Excel（单位/班级/姓名/性别或参赛类别/学号）；宽表自动分流到登记表解析 */
   function handleRosterFile(event) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    withImportGuard('导入名单', async () => {
+    withImportGuard('导入报名表', async () => {
       const buffer = await readFileBuffer(file);
-      toast('正在校验名单…', 'info');
       const rows = readSheetRows(file, buffer);
       if (!rows.length) throw new Error('文件为空');
+      if (isWideRegistrationSheet(rows)) {
+        await runSheetImport(rows, buffer, '导入报名表');
+        return;
+      }
+      toast('正在校验名单…', 'info');
       const header = rows[0].map(h => String(h || '').trim());
-      const col = name => header.findIndex(h => h.includes(name));
-      const idx = { unit: col('单位'), className: col('班级'), name: col('姓名'), gender: col('性别'), studentNo: col('学号') };
-      if (idx.name < 0) throw new Error('缺少「姓名」列');
+      const col = name => {
+        const target = normalizeHeaderCell(name);
+        return header.findIndex(h => normalizeHeaderCell(h).includes(target));
+      };
+      const idx = {
+        unit: col('单位'), className: col('班级'), name: col('姓名'),
+        gender: col('性别'), category: col('参赛类别'), studentNo: col('学号'), bib: col('号码'),
+      };
+      if (idx.name < 0) {
+        throw new Error(`未找到姓名列，请检查Excel第${(rows.headerRow ?? 0) + 1}行是否为表头（需含「姓名」列）`);
+      }
       const beforeUnitNames = new Set(getUnits().map(u => u.name));
       const groups = getGroups();
       const units = getUnits().map(u => ({ ...u }));
+      const prefilledUnit = rows.prefilledUnit || '';
       const additions = [];
       rows.slice(1).forEach(row => {
         const name = String(row[idx.name] ?? '').trim();
-        if (!name) return;
-        const unitName = idx.unit >= 0 ? String(row[idx.unit] ?? '').trim() : '';
-        const className = idx.className >= 0 ? String(row[idx.className] ?? '').trim() : unitName;
-        const genderRaw = idx.gender >= 0 ? String(row[idx.gender] ?? '').trim().toLowerCase() : '';
-        const gender = ['1', '男', 'male', 'm'].includes(genderRaw) ? 'male'
-          : ['2', '女', 'female', 'f'].includes(genderRaw) ? 'female' : '';
+        if (!name || /^(填写说明|说明|注意)/.test(name)) return;
+        const unitName = (idx.unit >= 0 ? String(row[idx.unit] ?? '').trim() : '')
+          || (idx.className >= 0 ? String(row[idx.className] ?? '').trim() : '') || prefilledUnit;
+        const className = parseClassCode((idx.className >= 0 ? String(row[idx.className] ?? '').trim() : '') || unitName);
+        const genderRaw = (idx.gender >= 0 ? row[idx.gender] : '') || (idx.category >= 0 ? row[idx.category] : '');
+        const gender = ['1', '男', 'male', 'm'].includes(String(genderRaw ?? '').trim().toLowerCase()) ? 'male'
+          : ['2', '女', 'female', 'f'].includes(String(genderRaw ?? '').trim().toLowerCase()) ? 'female' : 'mixed';
         const unitKey = normalizeUnitName(unitName || className);
         let unit = unitKey ? units.find(u => normalizeUnitName(u.name) === unitKey) : null;
         if (unitKey && !unit) {
           unit = { id: makeId('unit'), name: unitName || className, shortName: unitName || className, groupId: inferGroupId(unitName || className, groups), groupIds: [] };
           units.push(unit);
         }
+        const unitLabel = unit?.name || '';
         additions.push({
           id: makeId('ath'), name, gender,
-          unitId: unit?.id || '', unitName: unit?.name || '',
-          className: className || unit?.name || '',
+          unitId: unit?.id || '', unitName: unitLabel, unit: unitLabel, teamName: unitLabel,
+          className: className || unitLabel, class: className || unitLabel,
           studentNo: idx.studentNo >= 0 ? String(row[idx.studentNo] ?? '').trim() : '',
+          bib: idx.bib >= 0 ? String(row[idx.bib] ?? '').trim() : '',
           groupId: unit?.groupId || inferGroupId(unitName || className, groups) || (groups[0]?.id || ''),
         });
       });
@@ -1225,53 +1376,112 @@
   // 兼容旧调用名
   function openExportSheetModal() { return exportSheet(); }
 
-  /** 读取 CSV / Excel 为二维数组 */
+  /** 读取 CSV / Excel 为二维数组：自动检测表头起始行，并保留表头前元信息（参赛单位/赛事名） */
   function readSheetRows(file, buffer) {
+    let rows;
+    let headerRow = 0;
+    let full = [];
     if (typeof XLSX !== 'undefined' && buffer instanceof ArrayBuffer) {
       const wb = XLSX.read(new Uint8Array(buffer), { type: 'array' });
       const sheet = wb.Sheets[wb.SheetNames[0]];
-      return XLSX.utils.sheet_to_json(sheet, { header: 1 });
+      // 先按原始行号扫描定位表头（blankrows 保持默认，确保行号与 sheet 一致），
+      // 再把起始行索引传给 sheet_to_json 的 range，从该行读取表头和数据。
+      full = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+      const detected = detectDataStartRow(full, '姓名');
+      headerRow = detected.index;
+      rows = detected.index >= 0
+        ? XLSX.utils.sheet_to_json(sheet, { header: 1, range: detected.index, blankrows: false, defval: '' })
+        : [];
+    } else {
+      full = String(buffer).replace(/^\ufeff/, '').split(/\r?\n/)
+        .map(line => line.split(','));
+      const detected = detectDataStartRow(full, '姓名');
+      headerRow = detected.index;
+      rows = detected.index >= 0
+        ? full.slice(detected.index).filter(row => row.some(cell => String(cell ?? '').trim() !== ''))
+        : [];
     }
-    return String(buffer).replace(/^\ufeff/, '').split(/\r?\n/)
-      .filter(line => line.trim() !== '').map(line => line.split(','));
+    const preamble = headerRow > 0 ? full.slice(0, headerRow) : [];
+    const meta = extractSheetPreamble(preamble);
+    rows.headerRow = headerRow >= 0 ? headerRow : 0;
+    rows.headerFound = headerRow >= 0;
+    rows.preamble = preamble;
+    rows.prefilledUnit = meta.prefilledUnit;
+    rows.meetTitle = meta.meetTitle;
+    rows.fullRows = full;
+    return rows;
   }
 
+  /** 读取具名 Sheet（如「接力与集体」）：同样自动定位表头起始行与表头前元信息 */
   function readNamedSheetRows(buffer, name) {
     if (typeof XLSX === 'undefined' || !(buffer instanceof ArrayBuffer)) return [];
     const wb = XLSX.read(new Uint8Array(buffer), { type: 'array' });
     const sheet = wb.Sheets[name];
-    return sheet ? XLSX.utils.sheet_to_json(sheet, { header: 1 }) : [];
+    if (!sheet) return [];
+    const full = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+    const detected = detectDataStartRow(full, '项目');
+    if (detected.index < 0) return [];
+    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, range: detected.index, blankrows: false, defval: '' });
+    const preamble = detected.index > 0 ? full.slice(0, detected.index) : [];
+    const meta = extractSheetPreamble(preamble);
+    rows.headerRow = detected.index;
+    rows.preamble = preamble;
+    rows.prefilledUnit = meta.prefilledUnit;
+    rows.meetTitle = meta.meetTitle;
+    return rows;
   }
 
-  /** 读取导入的登记表（个人项目 Sheet + 接力与集体 Sheet） */
+  /** 读取导入的登记表（个人项目 Sheet + 接力与集体 Sheet，兼容旧版扁平模板） */
   function handleSheetFile(event) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
     withImportGuard('导入登记表', async () => {
       const buffer = await readFileBuffer(file);
-      toast('正在校验登记表…', 'info');
       const rows = readSheetRows(file, buffer);
-      const relayRows = readNamedSheetRows(buffer, '接力与集体');
-      const beforeUnitNames = new Set(getUnits().map(u => u.name));
-      const report = parseRegistrationSheet(rows, { relayRows });
-      if (report.errors.length) {
-        throw new Error(report.errors.slice(0, 5).join('；'));
+      if (!rows.length) throw new Error('文件为空');
+      await runSheetImport(rows, buffer, '导入登记表');
+    });
+  }
+
+  /** 把旧版扁平模板解析结果转换为当前宽表行，复用统一校验与写入链路 */
+  function synthesizeWideRowsFromFlat(flat) {
+    const eventNames = [...new Set((flat.athletes || []).flatMap(a => [...(a.events || [])]))];
+    const header = ['单位', '班级', '姓名', '性别', '学号', ...eventNames];
+    const rows = [header];
+    (flat.athletes || []).forEach(athlete => {
+      const marks = eventNames.map(name => (athlete.events || []).has(name) ? '1' : '');
+      rows.push([
+        athlete.className || '', athlete.className || '', athlete.name,
+        athlete.gender === 'female' ? '女' : athlete.gender === 'male' ? '男' : '未填',
+        '', ...marks,
+      ]);
+    });
+    return rows;
+  }
+
+  /** 上传文件解析统一入口：优先按单位宽表，兼容旧版扁平模板 */
+  function parseUploadedRegistrationSheet(rows, relayRows = []) {
+    const preamble = rows.preamble || [];
+    const fullForFlat = [...preamble, ...(Array.isArray(rows) ? rows : [])];
+    if (typeof isFlatRegistrationTemplate === 'function' && isFlatRegistrationTemplate(fullForFlat)) {
+      const flatEvents = getEventOptions().map(ev => ({ ...ev, relay: ev.participation === 'team' }));
+      const flat = parseFlatRegistrationRows(fullForFlat, { customEvents: flatEvents });
+      if (flat.errors.length) {
+        return { athletes: [], registrations: [], units: [], groups: [], errors: flat.errors, issues: [], warnings: [] };
       }
-      toast('正在写入当前赛事并等待云端版本仲裁…', 'info');
-      const saved = await persistImportPatch({
-        groups: report.groups,
-        units: report.units,
-        athletes: report.athletes,
-        registrations: report.registrations,
-      }, '导入登记表');
-      const newUnits = getUnits().filter(u => !beforeUnitNames.has(u.name));
-      render();
-      toast(`登记表导入完成：${report.athletes.length} 名运动员、${report.registrations.length} 条报名、${getGroups().length} 个组别${newUnits.length ? `，新增 ${newUnits.length} 个单位` : ''}${saved?.offline ? '（已存本机，联网后自动同步）' : ''}`);
-      if (report.issues.length) {
-        toast(`部分报名因超限/重复被拦截（共 ${report.issues.length} 条，详情见控制台）`, 'error');
-        console.warn('[报名导入] 校验提醒：', report.issues.slice(0, 10));
-      }
+      const report = parseRegistrationSheet(synthesizeWideRowsFromFlat(flat), {
+        relayRows, headerRow: 0, preamble,
+        prefilledUnit: rows.prefilledUnit, meetTitle: rows.meetTitle,
+        relayPrefilledUnit: relayRows?.prefilledUnit,
+      });
+      report.warnings = [...(flat.issues || []).map(item => typeof item === 'string' ? item : item.text), ...(report.warnings || [])];
+      return report;
+    }
+    return parseRegistrationSheet(rows, {
+      relayRows, headerRow: rows.headerRow, preamble,
+      prefilledUnit: rows.prefilledUnit, meetTitle: rows.meetTitle,
+      relayPrefilledUnit: relayRows?.prefilledUnit,
     });
   }
 
@@ -1296,37 +1506,81 @@
   }
 
   /**
-   * 解析登记表（纯逻辑，便于测试）：返回 { athletes, registrations, units, groups, errors, issues }
-   * 兼容第 1 行即表头的旧 CSV，也兼容新模板（第 1 行赛事名、第 2 行参赛单位、第 3 行表头）。
-   * 识别规则：个人项目填 1（或 ✓/是）、接力与集体 Sheet 填单位名。
+   * 解析登记表（纯逻辑，便于测试）：返回 { athletes, registrations, units, groups, errors, issues, warnings }
+   * 与「按单位宽表」导出模板严格对应：
+   *   第1行赛事名称/限报规则、第2行「参赛单位：xxx」、第3行表头（姓名/参赛类别/学号/项目列…）、数据行填 1/√
+   * 兼容第1行即表头的旧 CSV、6 位班级编号、1/2 性别、接力与集体 Sheet。
    */
   function parseRegistrationSheet(rows, options = {}) {
     const errors = [];
     const issues = [];
+    const warnings = [];
     const grid = Array.isArray(rows) ? rows : [];
     const headerIndex = grid.findIndex(row => Array.isArray(row)
-      && row.some(cell => String(cell ?? '').trim().includes('姓名')));
+      && row.some(cell => normalizeHeaderCell(cell).includes('姓名')));
+    const preambleRows = Array.isArray(options.preamble) && options.preamble.length
+      ? options.preamble : grid.slice(0, Math.max(headerIndex, 0));
+    const preamble = extractSheetPreamble(preambleRows);
+    const prefilledUnit = String(options.prefilledUnit || preamble.prefilledUnit || '').trim();
+    const meetTitle = String(options.meetTitle || preamble.meetTitle || '').trim();
     if (headerIndex < 0) {
-      return { athletes: [], registrations: [], units: [], groups: [], errors: ['缺少「姓名」表头'], issues };
+      const line = Number(options.headerRow) >= 0 ? Number(options.headerRow) + 1 : 1;
+      return {
+        athletes: [], registrations: [], units: [], groups: [],
+        errors: [`未找到姓名列，请检查Excel第${line}行是否为表头（需含「姓名」列）`], issues, warnings,
+      };
     }
     const header = grid[headerIndex].map(cell => String(cell ?? '').trim());
-    const col = keyword => header.findIndex(h => h.includes(keyword));
+    const normalizedHeader = header.map(normalizeHeaderCell);
+    const col = keyword => {
+      const target = normalizeHeaderCell(keyword);
+      return normalizedHeader.findIndex(cell => cell === target || cell.includes(target));
+    };
     const idx = {
       unit: col('单位'), className: col('班级'), name: col('姓名'),
-      gender: col('性别'), category: col('参赛类别'), studentNo: col('学号'),
+      gender: col('性别'), category: col('参赛类别'), studentNo: col('学号'), bib: col('号码'),
     };
     if (idx.name < 0) errors.push('缺少「姓名」列');
     const dataRows = grid.slice(headerIndex + 1);
     if (errors.length || !dataRows.length) {
       if (!dataRows.length) errors.push('登记表至少需表头与一行数据');
-      return { athletes: [], registrations: [], units: [], groups: [], errors, issues };
+      return { athletes: [], registrations: [], units: [], groups: [], errors, issues, warnings };
     }
 
-    const baseCols = new Set([idx.unit, idx.className, idx.name, idx.gender, idx.category, idx.studentNo].filter(i => i >= 0));
+    // 赛事名称弱校验：只提示不阻断
+    const currentMeetName = String(getMeet()?.name || '').trim();
+    if (meetTitle && currentMeetName && /运动会|校运会/.test(meetTitle)) {
+      const a = normalizeEventColumnName(meetTitle);
+      const b = normalizeEventColumnName(currentMeetName);
+      if (a !== b && !a.includes(b) && !b.includes(a)) {
+        warnings.push(`模板标题「${meetTitle.slice(0, 40)}」与当前赛事「${currentMeetName}」不一致，请核对`);
+      }
+    }
+
+    const baseCols = new Set([idx.unit, idx.className, idx.name, idx.gender, idx.category, idx.studentNo, idx.bib].filter(i => i >= 0));
     const eventCols = header.map((name, i) => ({ name, i })).filter(item => item.name && !baseCols.has(item.i));
-    const events = MeetModel.deriveEventsFromLegacy(getMeet() || {});
-    const findEvent = name => events.find(e => e.name === name || e.displayName === name)
-      || { name, type: /接力|团体|集体/i.test(name) ? 'track' : 'field', participation: /接力|团体|集体/i.test(name) ? 'team' : 'individual' };
+    const events = (MeetModel.deriveEventsFromLegacy(getMeet() || {}) || []).map(ev => ({ ...ev }));
+    /** 按性别匹配项目设置：兼容「男子50米/女子50米」分项与「50米」直配，去空格/全角半角 */
+    const findEvent = (name, gender) => {
+      const key = normalizeEventColumnName(name);
+      const baseKey = stripGenderEventPrefix(name);
+      const pick = list => {
+        const g = gender === 'male' || gender === 'female' ? gender : '';
+        return (g && list.find(e => MeetModel.normalizeGenderGroup(e.gender) === g))
+          || list.find(e => MeetModel.normalizeGenderGroup(e.gender) === 'mixed')
+          || (list.length === 1 ? list[0] : null);
+      };
+      const exact = events.filter(e => normalizeEventColumnName(e.name) === key
+        || normalizeEventColumnName(e.displayName) === key);
+      if (exact.length) return pick(exact) || exact[0];
+      const stripped = events.filter(e => {
+        const n = normalizeEventColumnName(e.name);
+        const d = normalizeEventColumnName(e.displayName);
+        return n === baseKey || stripGenderEventPrefix(n) === baseKey
+          || d === baseKey || stripGenderEventPrefix(d) === baseKey;
+      });
+      return stripped.length ? pick(stripped) : null;
+    };
 
     const units = getUnits().map(u => ({ ...u }));
     const groups = getGroups().map(g => ({ ...g }));
@@ -1343,38 +1597,34 @@
         const gid = inferGroupId(clean, groups) || groupForNew;
         unit = { id: makeId('unit'), name: clean, shortName: clean, groupId: gid, groupIds: gid ? [gid] : [] };
         units.push(unit);
+        if (!gid) warnings.push(`单位「${clean}」未匹配到组别，已保留单位原名，可在组别/单位树中手动归入组别`);
       }
       return unit;
     }
     function parseGenderCell(value) {
       const text = String(value ?? '').trim().toLowerCase();
-      if (['1', '男', '男生', '男子', 'male', 'm'].includes(text)) return 'male';
-      if (['2', '女', '女生', '女子', 'female', 'f'].includes(text)) return 'female';
-      if (/男子|男生|^男/.test(text)) return 'male';
-      if (/女子|女生|^女/.test(text)) return 'female';
-      return '';
+      if (!text || ['未填', '未填写', '不限', '混合', '男女', 'mixed', 'both', '-', '—', '/'].includes(text)) return 'mixed';
+      if (['1', '男', '男生', '男子', 'male', 'm'].includes(text) || /^男/.test(text)) return 'male';
+      if (['2', '女', '女生', '女子', 'female', 'f'].includes(text) || /^女/.test(text)) return 'female';
+      return 'mixed';
     }
-    const isMarked = value => ['1', '1.0', '✓', '√', '是', 'y', 'yes'].includes(String(value ?? '').trim().toLowerCase());
+    const isMarked = isMarkedValue;
+    const unknownEvents = new Set();
 
-    // 参赛单位预填行（第 2 行「参赛单位：xxx」）
-    const unitLine = grid.slice(0, headerIndex).find(row => Array.isArray(row)
-      && row.some(cell => String(cell ?? '').includes('参赛单位')));
-    const prefilledUnit = unitLine
-      ? String(unitLine.find(cell => String(cell ?? '').includes('参赛单位')) || '').replace(/^.*?参赛单位[：:\s]*/, '').trim()
-      : '';
-
-    // ① 先逐行建立运动员（按 单位+班级+姓名 去重）
+    // ① 先逐行建立运动员（按 单位+班级+姓名 去重），写入单位/班级/性别/学号/号码
     dataRows.forEach((row, offset) => {
       const line = offset + headerIndex + 2;
       const name = String(row[idx.name] ?? '').trim();
       if (!name || /^(填写说明|说明|注意|限报规则)/.test(name)) return;
       const unitRaw = idx.unit >= 0 ? String(row[idx.unit] ?? '').trim() : '';
-      const className = parseClassCode(idx.className >= 0 ? row[idx.className] : (unitRaw || prefilledUnit));
+      const classNameRaw = idx.className >= 0 ? String(row[idx.className] ?? '').trim() : '';
+      const className = parseClassCode(classNameRaw || unitRaw || prefilledUnit);
       const unit = ensureUnit(unitRaw || className || prefilledUnit);
-      const genderRaw = idx.gender >= 0 ? row[idx.gender] : '';
-      const categoryRaw = idx.category >= 0 ? row[idx.category] : '';
-      const gender = parseGenderCell(genderRaw) || parseGenderCell(categoryRaw);
+      const genderRaw = (idx.gender >= 0 ? row[idx.gender] : '') || (idx.category >= 0 ? row[idx.category] : '');
+      const gender = parseGenderCell(genderRaw);
       const studentNo = idx.studentNo >= 0 ? String(row[idx.studentNo] ?? '').trim() : '';
+      const bib = idx.bib >= 0 ? String(row[idx.bib] ?? '').trim() : '';
+      const unitName = unit?.name || prefilledUnit || '';
       const classKey = normalizeUnitName(className);
       const existing = athletes.find(a => a.name === name
         && (!classKey || !normalizeUnitName(a.className) || normalizeUnitName(a.className) === classKey
@@ -1383,18 +1633,28 @@
         if (unit) {
           existing.unitId = unit.id;
           existing.unitName = unit.name;
+          existing.unit = unit.name;
+          existing.teamName = unit.name;
           if (!existing.className) existing.className = className || unit.name;
+          existing.class = existing.className;
           if (unit.groupId) existing.groupId = unit.groupId;
         }
+        if (gender !== 'mixed' && (!existing.gender || existing.gender === 'mixed')) existing.gender = gender;
+        if (studentNo && !existing.studentNo) existing.studentNo = studentNo;
+        if (bib && !existing.bib) existing.bib = bib;
         return;
       }
       athletes.push({
         id: makeId('ath'), name, gender,
-        unitId: unit?.id || '', unitName: unit?.name || '',
-        className: className || unit?.name || '', studentNo,
+        unitId: unit?.id || '', unitName, unit: unitName, teamName: unitName,
+        className: className || unitName, class: className || unitName,
+        studentNo, bib,
         groupId: unit?.groupId || groupForNew,
       });
     });
+    if (prefilledUnit && !units.some(u => normalizeUnitName(u.name) === normalizeUnitName(prefilledUnit))) {
+      warnings.push(`未能从「参赛单位：${prefilledUnit}」建立单位，请检查表格第 2 行`);
+    }
 
     const rules = getMeet()?.rules || MeetModel.defaultRules();
     const rulesMaxPerson = Number(rules.maxEventsPerPerson) || 2;
@@ -1404,35 +1664,56 @@
     const perUnitEvent = new Map();
     const relayUnitsByEvent = new Map();
 
-    function addRegistration(athlete, eventName, isTeam) {
-      const key = `${athlete.id}|${eventName.toLowerCase()}`;
-      if (registrations.some(r => `${r.athleteId}|${String(r.eventName).toLowerCase()}` === key)) {
-        issues.push(`「${athlete.name}」重复报名「${eventName}」`);
+    function addRegistration(athlete, eventName, isTeam, matchedEvent = null, teamLabel = '') {
+      const event = matchedEvent || findEvent(eventName, athlete.gender);
+      if (!event) {
+        if (!unknownEvents.has(eventName)) {
+          unknownEvents.add(eventName);
+          warnings.push(`项目列「${eventName}」在当前赛事项目设置中不存在，已跳过（请先到项目设置添加）`);
+        }
         return;
       }
-      if (!isTeam) {
+      const team = isTeam || event.participation === 'team';
+      const finalName = event.name || eventName;
+      if (!team && event.gender && MeetModel.normalizeGenderGroup(event.gender) !== 'mixed'
+        && athlete.gender !== 'mixed' && MeetModel.normalizeGenderGroup(event.gender) !== athlete.gender) {
+        issues.push(`「${athlete.name}」性别为${athlete.gender === 'female' ? '女' : '男'}，不能报名「${finalName}」`);
+        return;
+      }
+      const key = `${athlete.id}|${finalName.toLowerCase()}`;
+      if (registrations.some(r => `${r.athleteId}|${String(r.eventName).toLowerCase()}` === key)) {
+        issues.push(`「${athlete.name}」重复报名「${finalName}」`);
+        return;
+      }
+      if (!team) {
         const count = perStudentIndividual.get(athlete.id) || 0;
         if (count >= rulesMaxPerson) {
-          issues.push(`「${athlete.name}」个人项目超过限报 ${rulesMaxPerson} 项，已忽略「${eventName}」`);
+          issues.push(`「${athlete.name}」个人项目超过限报 ${rulesMaxPerson} 项，已忽略「${finalName}」`);
           return;
         }
         perStudentIndividual.set(athlete.id, count + 1);
         const unitLabel = normalizeUnitName(athlete.unitName || athlete.className);
         if (unitLabel) {
-          const unitKey = `${unitLabel}|${eventName.toLowerCase()}`;
+          const unitKey = `${unitLabel}|${finalName.toLowerCase()}`;
           const unitCount = perUnitEvent.get(unitKey) || 0;
           if (unitCount >= rulesMaxUnit) {
-            issues.push(`「${athlete.unitName || athlete.className}」的「${eventName}」超过每单位限报 ${rulesMaxUnit} 人，已忽略`);
+            issues.push(`「${athlete.unitName || athlete.className}」的「${finalName}」超过每单位限报 ${rulesMaxUnit} 人，已忽略`);
             return;
           }
           perUnitEvent.set(unitKey, unitCount + 1);
         }
       }
       registrations.push({
-        id: makeId('reg'), athleteId: athlete.id, eventName,
-        eventType: findEvent(eventName).type,
-        genderGroup: MeetModel.normalizeGenderGroup(athlete.gender),
-        isTeamEvent: isTeam,
+        id: makeId('reg'), athleteId: athlete.id,
+        eventName: finalName, projectName: finalName, projectId: String(event.id || ''),
+        eventType: event.type || 'field',
+        genderGroup: athlete.gender !== 'mixed' ? athlete.gender
+          : (event.gender && MeetModel.normalizeGenderGroup(event.gender) !== 'mixed'
+            ? MeetModel.normalizeGenderGroup(event.gender) : 'mixed'),
+        isTeamEvent: team,
+        unitId: String(athlete.unitId || ''),
+        unitName: athlete.unitName || athlete.className || '',
+        ...(teamLabel ? { teamName: teamLabel } : {}),
       });
     }
 
@@ -1440,62 +1721,86 @@
       const clean = String(unitName || '').trim();
       if (!clean || /^[1-9]\s*队$|队\s*[1-9]$/.test(clean)) return;
       const unitKey = normalizeUnitName(clean);
-      const unit = units.find(u => normalizeUnitName(u.name) === unitKey) || ensureUnit(clean);
-      const teamKey = `${unitKey}|${eventName.toLowerCase()}`;
-      const existed = relayUnitsByEvent.get(teamKey) || 0;
-      if (existed >= rulesMaxTeam) {
-        issues.push(`${origin}「${clean}」的接力「${eventName}」超过每单位限报 ${rulesMaxTeam} 队，已忽略`);
+      const members = athletes.filter(a => normalizeUnitName(a.unitName || a.className) === unitKey);
+      /* ⛔ 绝不因为接力列 / 接力 Sheet 里写了某个单位名就把它建成新单位：
+         已删除的单位（如「2.1」）在接力表里仍有残留时，必须先确认有对应运动员，
+         否则仅记一条校验提醒，不复活幽灵单位。 */
+      if (!members.length) { issues.push(`${origin}接力「${eventName}」填的单位「${clean}」未找到对应运动员`); return; }
+      const event = findEvent(eventName, '');
+      if (!event) {
+        if (!unknownEvents.has(eventName)) {
+          unknownEvents.add(eventName);
+          warnings.push(`接力项目「${eventName}」在当前赛事项目设置中不存在，已跳过`);
+        }
         return;
       }
-      const members = athletes.filter(a => normalizeUnitName(a.unitName || a.className) === unitKey);
-      if (!members.length) { issues.push(`${origin}接力「${eventName}」填的单位「${clean}」未找到对应运动员`); return; }
+      const finalName = event.name || eventName;
+      const teamKey = `${unitKey}|${finalName.toLowerCase()}`;
+      const existed = relayUnitsByEvent.get(teamKey) || 0;
+      if (existed >= rulesMaxTeam) {
+        issues.push(`${origin}「${clean}」的接力「${finalName}」超过每单位限报 ${rulesMaxTeam} 队，已忽略`);
+        return;
+      }
       relayUnitsByEvent.set(teamKey, existed + 1);
-      members.slice(0, 6).forEach(member => addRegistration(member, eventName, true));
+      members.slice(0, 6).forEach(member => addRegistration(member, finalName, true, event, clean));
     }
 
-    // ② 个人项目列识别：填 1 / ✓ 表示报名
+    // ② 项目列识别：个人项目填 1/√/是/Y/对号；团队项目列填单位名或队名
     eventCols.forEach(({ name: eventName, i }) => {
-      const meta = findEvent(eventName);
-      if (meta.participation === 'team') {
-        dataRows.forEach(row => addRelayTeam(row[i], eventName, ''));
+      const firstDataRow = dataRows.find(row => String(row[idx.name] ?? '').trim()) || [];
+      const probe = findAthleteByRow(firstDataRow, idx, athletes);
+      const meta = findEvent(eventName, probe?.gender);
+      if (meta?.participation === 'team' || /接力|团体|集体/i.test(eventName)) {
+        dataRows.forEach(row => {
+          const value = String(row[i] ?? '').trim();
+          if (value && !isMarked(value)) addRelayTeam(value, eventName, '');
+        });
         return;
       }
       dataRows.forEach(row => {
         const cell = String(row[i] ?? '').trim();
         if (!cell || !isMarked(cell)) return;
         const athlete = findAthleteByRow(row, idx, athletes);
-        if (athlete) addRegistration(athlete, eventName, false);
-        else issues.push(`「${eventName}」填了 1，但该行姓名缺失或未匹配到运动员`);
+        // 男女分项项目必须按【当前行】性别匹配，不能拿首行性别套整列
+        if (athlete) addRegistration(athlete, eventName, false, findEvent(eventName, athlete.gender));
+        else warnings.push(`项目「${eventName}」填了 ${cell}，但该行姓名缺失或未匹配到运动员`);
       });
     });
 
     // ③ 「接力与集体」Sheet：表头 项目 + 1队/2队/3队，单元格填单位名/队名
     if (Array.isArray(options.relayRows) && options.relayRows.length > 1) {
       const relayHeaderIndex = options.relayRows.findIndex(row => Array.isArray(row)
-        && row.some(cell => String(cell ?? '').trim() === '项目'));
+        && row.some(cell => normalizeHeaderCell(cell) === '项目'));
       if (relayHeaderIndex >= 0) {
         const relayHeader = options.relayRows[relayHeaderIndex].map(cell => String(cell ?? '').trim());
-        const eventIdx = relayHeader.findIndex(h => h.includes('项目'));
+        const eventIdx = relayHeader.findIndex(h => normalizeHeaderCell(h) === '项目' || normalizeHeaderCell(h).includes('项目'));
         options.relayRows.slice(relayHeaderIndex + 1).forEach(row => {
           const eventName = String(row[eventIdx] ?? '').trim();
           if (!eventName || /^(填写说明|说明|注意)/.test(eventName)) return;
-          relayHeader.forEach((cell, colIdx) => {
+          relayHeader.forEach((_, colIdx) => {
             if (colIdx === eventIdx) return;
             const unitName = String(row[colIdx] ?? '').trim();
             if (unitName) addRelayTeam(unitName, eventName, '接力与集体：');
           });
         });
+      } else {
+        warnings.push('「接力与集体」Sheet 未找到「项目」表头，团队项目未导入');
       }
     }
 
-    return { athletes, registrations, units, groups, errors, issues };
+    return { athletes, registrations, units, groups, errors, issues, warnings };
   }
 
   function findAthleteByRow(row, idx, athletes) {
     const name = String(row[idx.name] ?? '').trim();
     const className = parseClassCode(idx.className >= 0 ? row[idx.className] : '');
     const unitName = idx.unit >= 0 ? String(row[idx.unit] ?? '').trim() : '';
-    return athletes.find(a => a.name === name && (!className || (a.className || a.unitName) === className || a.unitName === unitName));
+    const classKey = normalizeUnitName(className);
+    const unitKey = normalizeUnitName(unitName);
+    return athletes.find(a => a.name === name
+      && (!classKey || !normalizeUnitName(a.className) || normalizeUnitName(a.className) === classKey
+        || normalizeUnitName(a.unitName) === classKey
+        || (!unitKey || normalizeUnitName(a.unitName) === unitKey)));
   }
 
   /* ================= 事件委托：绑定一次，重绘不丢 ================= */
@@ -1637,6 +1942,10 @@
   global.RegistrationManager = {
     render, renderTableBody, select, setQuery, closeModal, closeTreeMenu, openTreeMenu,
     normalizeUnitName, inferGroupId, ensureDiscoveredUnits, getUnits,
+    normalizeHeaderCell, normalizeEventColumnName, stripGenderEventPrefix,
+    detectDataStartRow, extractSheetPreamble, isMarkedValue, isWideRegistrationSheet,
+    readSheetRows, readNamedSheetRows, synthesizeWideRowsFromFlat,
+    parseUploadedRegistrationSheet,
     importSheet, handleSheetFile, parseRegistrationSheet,
     openGroupModal, submitGroup, deleteGroup,
     openUnitModal, submitUnit, deleteUnit,
