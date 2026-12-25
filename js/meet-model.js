@@ -555,6 +555,46 @@
     return { ok: true, meet: nextMeet, container: nextContainer };
   }
 
+  /**
+   * 清空【当前赛事】的所有报名及报名派生数据（强一致写入云端）。
+   * 仅清 athletes / registrations / heats / schedule / results 等派生字段；
+   * 完整保留 events 项目设置、groups/units 组别单位、referees 裁判、qrTokens、
+   * 赛事基本信息与规则，以及容器内的其它赛事。
+   * noClearChannel=true：这是一次保留容器的结构性覆写，绝不能走整键 _persistClear()。
+   */
+  async function clearCurrentRegistrations(options = {}) {
+    /* 写前先从云端权威拉取最新容器：旧标签页 / iframe 的内存缓存可能还停在别人
+       新增组别之前的版本，直接拿旧快照清空报名再高 rev 覆写，会把新组别一起抹掉。
+       只发 GET，不推送本地任何旧数据；失败时继续走本地并交给 Store 的版本仲裁兜底。 */
+    if (typeof Store !== 'undefined' && typeof Store.pullCloudOnly === 'function'
+      && Store.cloudState !== 'off') {
+      try { await Store.pullCloudOnly([KEY]); }
+      catch (error) { console.warn('[MeetModel] 清空报名前拉取云端失败，继续基于本地最新数据：', error); }
+    }
+    const latest = readCurrent(options);
+    if (!latest) return { ok: false, error: '请先创建或选择一场赛事' };
+    /* 浅合并字段更新：在「最新」meet 副本上只覆盖报名派生字段，
+       完整保留 groups / units / events / referees / qrTokens / 规则 / 日期地点等非报名数据。 */
+    const cleared = { ...latest };
+    const derived = {
+      athletes: [], registrations: [], heats: [], schedule: null, results: {},
+    };
+    // 兼容历史 / 其它模块可能写入的报名派生字段，按原字段类型清空
+    const extraDerived = ['preGroups', 'pregroups', 'rankings', 'ranking',
+      'teamScores', 'teamRankings', 'startList', 'startingList'];
+    extraDerived.forEach(field => {
+      if (!Object.prototype.hasOwnProperty.call(cleared, field)) return;
+      const value = cleared[field];
+      cleared[field] = Array.isArray(value) ? [] : (isPlainObject(value) ? {} : null);
+    });
+    Object.assign(cleared, derived);
+    return writeCurrentCritical(cleared, {
+      ...options,
+      label: '清空当前赛事报名',
+      noClearChannel: true,
+    });
+  }
+
   /** 删除一场赛事：只移除该赛事数据，其它赛事完全不受影响 */
   function deleteMeet(id) {
     const box = readContainer();
@@ -711,7 +751,7 @@
     readContainer, activeMeetId, getMeet, getMeetById, getCurrentMeet, readCurrent,
     writeContainer, writeCurrent, writeCurrentCritical, patchCurrent,
     listMeets, createMeet, importMeet, updateMeet, deleteMeet, selectMeet,
-    computeOverview, uniqueClassNames,
+    clearCurrentRegistrations, computeOverview, uniqueClassNames,
   };
 
   global.MeetModel = MeetModel;

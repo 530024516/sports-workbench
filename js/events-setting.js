@@ -243,7 +243,7 @@ function batchDeleteEvents() {
   const count = selectedEventIds.size;
   if (!window.confirm(`确定删除选中的 ${count} 个项目吗？已产生的报名与成绩不会自动删除。`)) return;
   try {
-    persistEvents(getCurrentEvents().filter(e => !selectedEventIds.has(e.id)));
+    persistEvents(getCurrentEvents().filter(e => !selectedEventIds.has(e.id)), { allowSettingsRemoval: true });
     selectedEventIds.clear();
     storageError = '';
     render();
@@ -259,7 +259,7 @@ function deleteEvent(id) {
   if (!event) return;
   if (!window.confirm(`确定删除项目「${event.displayName || event.name}」吗？`)) return;
   try {
-    persistEvents(getCurrentEvents().filter(e => e.id !== id));
+    persistEvents(getCurrentEvents().filter(e => e.id !== id), { allowSettingsRemoval: true });
     selectedEventIds.delete(id);
     storageError = '';
     render();

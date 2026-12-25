@@ -674,6 +674,109 @@ const Store = {
     return meta;
   },
 
+  /**
+   * 跨标签页 / iframe 同步：从 localStorage 合并全站版本表（逐键取更高 rev）。
+   * 不这么做时，旧页面保存会拿旧 rev +1 撞上云端版本，后端仲裁失效，
+   * 别人刚加的组别就会被旧快照覆盖。
+   */
+  _syncMetaFromStorage() {
+    try {
+      const raw = localStorage.getItem(META_STORAGE_KEY);
+      const map = raw ? JSON.parse(raw) : null;
+      if (!map || typeof map !== 'object') return;
+      let metaChanged = false;
+      Object.keys(map).forEach(key => {
+        const peerRev = Number(map[key]?.rev) || 0;
+        if (!peerRev) return;
+        if (peerRev > (Number(this._meta[key]?.rev) || 0)) {
+          this._meta[key] = map[key];
+          metaChanged = true;
+        }
+        if (peerRev > (Number(this._cloudMeta[key]?.rev) || 0)) {
+          this._cloudMeta[key] = map[key];
+        }
+      });
+      if (metaChanged) this._saveMeta();
+    } catch (error) { /* 版本表损坏就跳过，不影响业务数据同步 */ }
+  },
+
+  /** incoming 相对云端权威快照是否少了组别 / 单位 / 项目（旧标签页旧快照回写的典型特征） */
+  _meetMissingSettings(incoming, cloud) {
+    const cloudMeets = Array.isArray(cloud?.meets) ? cloud.meets : [];
+    const incomingById = new Map((Array.isArray(incoming?.meets) ? incoming.meets : [])
+      .map(meet => [String(meet?.id), meet]));
+    return cloudMeets.some(cloudMeet => {
+      const localMeet = incomingById.get(String(cloudMeet?.id));
+      if (!this._isPlainObject(localMeet)) return true;
+      return ['groups', 'units', 'events'].some(field => {
+        const cloudList = Array.isArray(cloudMeet[field]) ? cloudMeet[field] : [];
+        const localList = Array.isArray(localMeet[field]) ? localMeet[field] : [];
+        const localIds = new Set(localList.map(item => String(item?.id || '')).filter(Boolean));
+        const localNames = new Set(localList.map(item => String(item?.name || '')).filter(Boolean));
+        return cloudList.some(item => {
+          const id = String(item?.id || '');
+          const name = String(item?.name || '');
+          return (id && !localIds.has(id)) || (!id && name && !localNames.has(name));
+        });
+      });
+    });
+  },
+
+  /** 本页已采用云端权威快照覆盖本地时，把 _meta 对齐云端版本，
+      否则后续正常编辑会因 _meta 落后被写入前仲裁误判成旧快照。 */
+  _syncMetaToCloud(key, cloud) {
+    const cm = this._cloudMetaOf(key, cloud);
+    if (cm.rev > (Number(this._meta[key]?.rev) || 0)) {
+      this._meta[key] = {
+        rev: cm.rev, updatedAt: cm.updatedAt, deviceId: cm.deviceId,
+        deletedIds: cm.deletedIds, clearedAt: cm.clearedAt,
+      };
+      this._saveMeta();
+    }
+  },
+
+  /** 仲裁判定采用云端最新：同步内存 / localStorage / 版本表 / 备份，并解除旧锁 */
+  _adoptCloudForKey(key, cloud) {
+    this.cache.set(key, cloud);
+    try { localStorage.setItem(key, JSON.stringify(cloud)); } catch (error) { /* 忽略 */ }
+    this._syncMetaToCloud(key, cloud);
+    this._clearUnconfirmed(key);
+    this._localWrites.delete(key);
+    this._dropLocalBackup(key);
+    if (this._isMeetKey(key)) this._updateBackup(key, cloud, {});
+    return cloud;
+  },
+
+  /**
+   * 结构性清空（noClearChannel）写前仲裁：以云端权威容器为基底，只应用报名派生字段清空。
+   * 即便旧标签页 / iframe 的内存快照还停在别人新增组别之前，清空报名也绝不会
+   * 把新组别 / 单位 / 项目 / 裁判 / 其它赛事覆盖回旧版本。
+   */
+  _reconcileStructuralClear(key, incoming) {
+    const cloud = this._lastCloudValues.get(key);
+    if (!this._isPlainObject(cloud) || !Array.isArray(cloud.meets)
+      || !this._isPlainObject(incoming) || !Array.isArray(incoming.meets)) return incoming;
+    if (this._cloudMetaOf(key, cloud).rev < this._metaOf(key, incoming).rev) return incoming;
+    const targetId = String(incoming.currentMeetId || cloud.currentMeetId || '');
+    const cloudMeet = cloud.meets.find(meet => String(meet?.id) === targetId);
+    if (!this._isPlainObject(cloudMeet)) return incoming;
+    const cleared = { ...cloudMeet };
+    ['preGroups', 'pregroups', 'rankings', 'ranking', 'teamScores', 'teamRankings',
+      'startList', 'startingList'].forEach(field => {
+      if (!Object.prototype.hasOwnProperty.call(cleared, field)) return;
+      const value = cleared[field];
+      cleared[field] = Array.isArray(value) ? [] : (this._isPlainObject(value) ? {} : null);
+    });
+    Object.assign(cleared, {
+      athletes: [], registrations: [], heats: [], schedule: null, results: {},
+    });
+    return {
+      ...cloud,
+      currentMeetId: targetId,
+      meets: cloud.meets.map(meet => String(meet?.id) === targetId ? cleared : meet),
+    };
+  },
+
   /** 云端某键的版本元数据（兼容知识库内嵌 meta） */
   _cloudMetaOf(key, cloudValue) {
     const base = this._cloudMeta[key] || {};
@@ -1999,6 +2102,7 @@ const Store = {
     const failedKeys = new Set(Array.isArray(options.failedKeys) ? options.failedKeys : []);
     // force=true：强制以云端为准（手机端"手动拉取"用）—— 无视本地未确认锁
     const force = options.force === true;
+    if (options.payload?.meta) this._applyCloudMeta(options.payload);
     this._lastSyncReport = report;
     // ⏸ 暂停期间：一个键都不许改（forceRecover 恢复出来的数据谁也别碰）
     if (this._cloudPaused) {
@@ -2095,6 +2199,17 @@ const Store = {
       }
       const next = data[key] === undefined ? null : data[key];
       const cloudEmpty = this._isEmptyForSync(key, next);
+      /* 🧹 云端「只清空当前赛事报名、保留项目/单位设置」的结构性快照：
+         云端版本明确更新 + 容器完整（有 meets）+ 至少一场赛事保留设置但报名归零。
+         此时旧设备盘上的旧缓存与备份都必须让位，绝不能把旧报名复活回本机或反推云端。 */
+      const cloudRegistrationsCleared = key === MEET_MAIN_KEY
+        && this._isPlainObject(next) && Array.isArray(next.meets)
+        && this._cloudMetaOf(key, next).rev > this._metaOf(key, current).rev
+        && next.meets.some(meet => this._isPlainObject(meet)
+          && Array.isArray(meet.athletes) && meet.athletes.length === 0
+          && Array.isArray(meet.registrations) && meet.registrations.length === 0
+          && ((Array.isArray(meet.events) && meet.events.length > 0)
+            || (Array.isArray(meet.units) && meet.units.length > 0)));
       /* 🛡️ 已清空标记：只挡住【清空之前】的旧快照。
          云端若是清空后新建的有效数据（不带 clearedAt，或时间戳更新），
          说明它比本地的"已清空"事实更新 —— 解除标记、采用云端，绝不拿旧标记挡路。 */
@@ -2149,6 +2264,7 @@ const Store = {
       if (JSON.stringify(current === undefined ? null : current) === JSON.stringify(next)) {
         // 云端带回非空数据 → 顺手刷新备份，保证备份永远是最新那一份
         if (this._isMeetKey(key) && this._countOf(next) > 0) this._updateBackup(key, next, {});
+        if (cloudRegistrationsCleared) this._dropMainMeetBackup('云端已确认当前赛事报名清空');
         return;
       }
       /* 🛡️ 全站统一版本仲裁（核心）：按 meta.rev / meta.updatedAt 决策，叠加完整性保护与墓碑，
@@ -2165,7 +2281,8 @@ const Store = {
         /* 云端优先：采用云端覆盖本地，不推送。
            特例：云端为空、本地有内容且本地版本不更新 → 保住本地不被空云端洗掉，
            登记「手动上传本地」候选，绝不自动反推（需求 2.2 / 3.1）。 */
-        if (cloudEmpty && localHasData && !clearIntent && !this._isEmptyValue(current)) {
+        if (cloudEmpty && localHasData && !clearIntent && !this._isEmptyValue(current)
+          && !cloudRegistrationsCleared) {
           this._manualUploadCandidates.set(key, current);
           console.warn(`[Store] ⛔ ${key} 云端为空、本地有 ${this._sizeOf(current)} 且版本不更新 →`
             + ' 保住本地、不自动反推；如需上传本地请点【上传本地】或执行 Store.uploadLocalToCloud()');
@@ -2176,7 +2293,9 @@ const Store = {
         this._traceEmptyWrite(key, current, next, '_applyCloud()（统一版本仲裁）');
         this._clearUnconfirmed(key);
         this.cache.set(key, next);
+        this._syncMetaToCloud(key, next);
         changed.push(key);
+        if (cloudRegistrationsCleared) this._dropMainMeetBackup('云端已确认当前赛事报名清空');
         // 云端已确认是空：把落盘标记升级为"已确认"，只留沉降期挡在飞的旧结果
         if (cloudEmpty && clearPending) {
           const marker = this._pendingClearKeys.get(key);
@@ -2195,7 +2314,9 @@ const Store = {
         this._syncVersionLog(key, current, next, 'cloud');
         this._clearUnconfirmed(key);
         this.cache.set(key, next);
+        this._syncMetaToCloud(key, next);
         changed.push(key);
+        if (cloudRegistrationsCleared) this._dropMainMeetBackup('云端已确认当前赛事报名清空');
         return;
       }
       report.refused.push(key);
@@ -2423,6 +2544,8 @@ const Store = {
         console.log(`[Store] 🔒 ${key} 处于视图优先级锁保护中，忽略其它页面传来的旧数据`);
         return;
       }
+      // 版本表始终对齐（哪怕本页握着未确认锁，rev 也不能停在旧版本导致撞号回写）
+      this._syncMetaFromStorage();
       // 本页这份键还有「云端未确认」的写入 → 保留本地，绝不让别人（或云端旧值）覆盖
       if (this._pendingWrites.has(key)) return;
       let next = null;
@@ -2461,6 +2584,17 @@ const Store = {
         }
       }
       if (JSON.stringify(current === undefined ? null : current) === JSON.stringify(next)) return;
+      /* 🛡️ 多标签页防旧快照覆盖新组别：写盘者版本不高于本页、且丢了本页已有的
+         组别/单位/项目时，这是旧页面回写的过期快照，绝不接受它覆盖缓存。 */
+      const localRevBefore = this._metaOf(key, current).rev;
+      this._syncMetaFromStorage();
+      const peerRev = this._metaOf(key, next).rev;
+      if (this._isMeetKey(key) && this._isPlainObject(current)
+        && peerRev <= localRevBefore && this._meetMissingSettings(next, current)) {
+        console.warn(`[Store] ⛔ 忽略其它页面用旧快照覆盖 ${key}`
+          + `（peer rev=${peerRev} <= 本地 rev=${localRevBefore}，缺少已有组别/单位/项目）`);
+        return;
+      }
       this.cache.set(key, next);
       console.log(`[Store] 🔄 检测到其它页面更新了 ${key}，已同步到本页缓存`);
       this._dispatchSync([key], { crossDocument: true });
@@ -2655,6 +2789,39 @@ const Store = {
       this._deferredWrites.delete(key);
       this._pendingClearKeys.delete(key);
     }
+    /* 🛡️ 多标签页 / iframe 旧快照防回写（仅运动会主数据）：
+       写入前发现本页版本落后于云端已确认版本（别的页面刚加了组别/单位/项目），
+       绝不能把旧快照写进 localStorage（会触发其它页同步、并被更高 rev 推上云端覆盖新组别）；
+       改为采用云端最新刷新本地并广播重绘，等调用方基于最新数据重试。 */
+    if (!options.force && !options.noClearChannel && this._isMeetKey(key) && this._cloudReady) {
+      const cloud = this._lastCloudValues.get(key);
+      if (this._isPlainObject(cloud) && Array.isArray(cloud.meets)
+        && this._isPlainObject(value) && Array.isArray(value.meets)) {
+        const staleVersion = this._cloudMetaOf(key, cloud).rev > this._metaOf(key, value).rev;
+        const missingSettings = !options.allowSettingsRemoval && this._meetMissingSettings(value, cloud);
+        if (staleVersion || missingSettings) {
+          console.warn(`[Store] ⛔ ${key} 本地版本落后或缺少云端已有组别/单位/项目`
+            + `（stale=${staleVersion} missingSettings=${missingSettings}），拒绝用旧快照覆盖`
+            + '，已采用最新数据刷新本地');
+          /* 对齐共享版本表与 localStorage 里其它标签页刚写的最新内容（不能只信本页
+             缓存的 _lastCloudValues —— 它可能还停在别人新增组别之前的版本）。 */
+          this._syncMetaFromStorage();
+          let latest = cloud;
+          try {
+            const raw = localStorage.getItem(key);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              // 仅当盘上内容不缺缓存云端快照已有的组别/单位/项目时才采用（否则可能是更旧的快照）
+              if (this._isPlainObject(parsed) && Array.isArray(parsed.meets)
+                && !this._meetMissingSettings(parsed, cloud)) latest = parsed;
+            }
+          } catch (error) { /* 解析失败就退回缓存的云端快照 */ }
+          const refreshed = this._adoptCloudForKey(key, latest);
+          this._dispatchSync([key], { forced: true, reason: 'staleWriteRefused' });
+          return refreshed;
+        }
+      }
+    }
     const before = this._isMeetKey(key) ? this.cache.get(key) : undefined;
     const previousValue = this._isMeetKey(key) ? before : this._readLocalValue(key);
     const merged = this._mergeMeetData(key, value, options);   // ⛔ 空覆盖在这里抛异常
@@ -2664,7 +2831,7 @@ const Store = {
       const pin = this._viewPins.get(key);
       if (pin) { pin.at = Date.now(); this._persistViewPins(); }
     }
-    this._traceEmptyWrite(key, before, merged, 'write()');      // 🚨 看门狗：谁把主数据写成 0 条
+    this._traceEmptyWrite(key, before, merged, 'write()', options);      // 🚨 看门狗：谁把主数据写成 0 条
     /* ⛔ 游客模式（只读身份）：一份写请求都不发。
        ① 不写云端（不发请求 → 不会 403 → 不会弹任何窗）；
        ② 如果这份键正被"保护锁"守护（管理员离线时留下的未同步数据），
@@ -2901,6 +3068,7 @@ const Store = {
    */
   _mergeMeetContainer(current, next, options = {}) {
     const force = options.force === true || options.allowEmpty === true;
+    const clearDerived = options.clearDerived === true;
     const currentMeets = Array.isArray(current.meets) ? current.meets : [];
     const nextMeets = Array.isArray(next.meets) ? next.meets : [];
     const byId = new Map(nextMeets.map(meet => [String(meet?.id), meet]));
@@ -2911,7 +3079,7 @@ const Store = {
       if (!this._isPlainObject(meet)) return;
       const id = String(meet.id || '');
       const prev = currentMeets.find(item => String(item?.id) === id);
-      mergedMeets.push(prev ? this._mergeSingleMeet(prev, meet, force) : meet);
+      mergedMeets.push(prev ? this._mergeSingleMeet(prev, meet, force, clearDerived) : meet);
     });
     // 再把 next 里缺失、但本地已有的赛事补回（除非显式 force 删除）
     if (!force) {
@@ -2927,7 +3095,7 @@ const Store = {
     return { ...next, version: next.version || 2, currentMeetId: validCurrent, meets: mergedMeets };
   },
 
-  _mergeSingleMeet(prev, next, force) {
+  _mergeSingleMeet(prev, next, force, clearDerived = false) {
     const merged = { ...prev, ...next };
     const blocked = [];
     MEET_CRITICAL_FIELDS.forEach(field => {
@@ -2941,13 +3109,16 @@ const Store = {
       console.error(`[Store] ⛔ ${message}`);
       throw new Error(`[Store] ${message}`);
     }
-    MEET_ARRAY_FIELDS.filter(field => !MEET_CRITICAL_FIELDS.includes(field)).forEach(field => {
-      const before = prev[field];
-      const after = next[field];
-      if (!Array.isArray(before) || before.length === 0) return;
-      if (Array.isArray(after) && after.length > 0) return;
-      merged[field] = before;
-    });
+    // 仅结构性清空（clearDerived）允许 heats 等派生数组一并归零；普通合并仍保留旧数据
+    if (!clearDerived) {
+      MEET_ARRAY_FIELDS.filter(field => !MEET_CRITICAL_FIELDS.includes(field)).forEach(field => {
+        const before = prev[field];
+        const after = next[field];
+        if (!Array.isArray(before) || before.length === 0) return;
+        if (Array.isArray(after) && after.length > 0) return;
+        merged[field] = before;
+      });
+    }
     return merged;
   },
 
@@ -3079,6 +3250,12 @@ const Store = {
     console.warn(`[Store] 🗑 已丢弃时光机备份 ${slotKey}：${reason}，禁止用它覆盖当前数据`);
   },
 
+  /** 主赛事键的本地备份：云端已确认报名清空后必须丢弃，防止旧设备刷新把旧报名复活 */
+  _dropMainMeetBackup(reason) {
+    this._dropBackupSlot(this._backupKeyOf(MEET_MAIN_KEY), reason);
+    this._dropBackupSlot(MEET_BACKUP_KEY, reason);
+  },
+
   /**
    * 页面启动 / 读数据时：主数据为空而备份有数据 → 无条件恢复（返回是否真的恢复过）
    * @param {{reason?:string, key?:string, dispatch?:boolean}} options
@@ -3163,6 +3340,9 @@ const Store = {
    */
   async writeCritical(key, value, {
     label = '', attempts = CRITICAL_WRITE_ATTEMPTS, allowEmpty = false, force = false,
+    /* true = 保留容器与设置的结构性清空（如只清当前赛事报名）：
+       走正常 upsert 覆写（带递增 rev），绝不走 _persistClear 整键清空通道。 */
+    noClearChannel = false,
   } = {}) {
     /* 🗑️ 已退役的键：write() 已经就地清干净，这里【绝不等云端确认、也不发任何请求】。 */
     if (this.isRetiredKey(key)) {
@@ -3198,14 +3378,22 @@ const Store = {
      *   ② 再同步打锁并落盘
      *   ③ 最后才发网络请求
      * 反过来的话：请求发出后、锁还没写盘的那几毫秒里刷新，云端旧数据就会把新数据冲掉。 */
-    const saved = this.write(key, value, { push: false, allowEmpty, force });   // ① 本地立即生效（含防覆盖）
+    // 结构性清空前做云端基底仲裁：绝不让旧快照把别人刚加的组别/单位/项目覆盖掉
+    const payload = noClearChannel && this._cloudReady
+      ? this._reconcileStructuralClear(key, value) : value;
+    const saved = this.write(key, payload, {
+      push: false, allowEmpty, force: force || noClearChannel,
+      clearDerived: noClearChannel, noClearChannel,
+    });   // ① 本地立即生效（含防覆盖）
     const entry = this._pendingWrites.get(key);
     // clear = 用户亲手要清空（写空就是目的）→ 允许把空数据推到云端；其它情况一律不许写空
     // 🛡️ 知识库带 clearedAt 的空快照必须按【真实内容】判空，否则清空会被误判成"非空写入"，
     //    走普通推送通道后被启动保护拦下，导致用户主动清空无法同步到云端。
     const emptyForClear = isClearableKey(key)
       ? !this._hasRealContent(key, saved) : !this._hasContent(key, saved);
-    const clearIntent = (allowEmpty === true || force === true) && emptyForClear;
+    /* noClearChannel：只清当前赛事报名的结构性覆写，容器与设置仍在 →
+       绝不打 clear 意图、绝不清整张云端表，只按正常 upsert 带新 rev 覆盖。 */
+    const clearIntent = !noClearChannel && (allowEmpty === true || force === true) && emptyForClear;
     const lockEntry = {
       value: saved,          // 推的是合并后的最终值，和本地镜像 / 缓存完全一致
       at: entry?.at ?? Date.now(),
@@ -3230,7 +3418,10 @@ const Store = {
         // 清空走【专属通道】：_persist 的死规则是"空载荷永远不发"
         await this._persistClear(key);
       } else {
-        await this._persistWithRetry(key, saved, attempts, { at: lockEntry.at });   // ③ 到这里才发网络请求
+        await this._persistWithRetry(key, saved, attempts, {
+          at: lockEntry.at,
+          ...(noClearChannel ? { force: true, allowEmptyPayload: true } : {}),
+        });   // ③ 到这里才发网络请求
       }
       this._clearUnconfirmed(key);
       console.log(`[Store] ✅ ${key} 已写入云端并确认`);
@@ -3657,11 +3848,16 @@ const Store = {
    * 这条战线最难受的地方是"刷新一下就没了"却永远抓不到凶手 —— 装了它之后，
    * 控制台会把凶手所在的文件和行号（store.js / schedule.js / results.js …）直接打出来。
    */
-  _traceEmptyWrite(key, before, after, phase) {
+  _traceEmptyWrite(key, before, after, phase, options = {}) {
     if (!this._isCountableMeetKey(key)) return;
     const beforeCount = this._countOf(before);
     const afterCount = this._countOf(after);
     if (beforeCount === 0 || afterCount > 0) return;
+    // 用户明确点【清空所有报名】的强一致结构性清空：保留项目/组别/单位/设置，不误报为"凶手"
+    if (options.noClearChannel === true) {
+      console.log(`[Store] ✅ ${phase}：已确认清空当前赛事报名（保留项目/组别/单位/裁判/设置）`);
+      return;
+    }
     console.error(
       `[Store] 🚨🚨 ${phase} 把 ${key} 从 ${beforeCount} 条写成了 ${afterCount} 条！`
       + '（这就是"刷新后数据没了"的直接凶手，下面这行调用栈就是它）\n'
@@ -3736,7 +3932,8 @@ const Store = {
     }
     /* 🛡️ 启动 / 恢复期：本地空（或只有 clearedAt）时对受保护键绝不自动推送。
        用户主动清空走 _persistClear 专属通道，不经过这里；用户正常保存是非空数据，也不受影响。 */
-    if (BOOT_GUARDED_KEYS.includes(key) && !this._hasRealContent(key, value)) {
+    if (BOOT_GUARDED_KEYS.includes(key) && !this._hasRealContent(key, value)
+      && !options.allowEmptyPayload) {
       const reason = this._knownCloudHasData.has(key)
         ? '本地空，云端有数据，跳过反推，等待云端同步'
         : '本地空且云端状态未确认，跳过反推，等待云端同步';
@@ -3747,8 +3944,10 @@ const Store = {
     /* ⛔ 死规则（最高优先级）：空载荷【永远不发】—— 不管有没有 clearIntent。
        清空云端只能走 _persistClear() 这条专属通道（只有界面上的【清空按钮】会调它）。
        ⚠️ 以前 _flushPending 会拿 "allowEmpty: entry.clear === true" 绕开闸门，
-          结果手机端上那条几周前的"清空锁"会在某次刷新时突然把云端的教案删光。 */
-    if (this._isEmptyPayloadForPush(key, value)) {
+          结果手机端上那条几周前的"清空锁"会在某次刷新时突然把云端的教案删光。
+       唯一例外 allowEmptyPayload：writeCritical 的 noClearChannel 结构性清空，
+       容器与项目/单位设置仍在，仅当前赛事报名归零，带递增 rev 正常 upsert。 */
+    if (this._isEmptyPayloadForPush(key, value) && !options.allowEmptyPayload) {
       console.warn(`[Store] ⛔ 本机 ${key} 是空的，已拦下这次云端推送`
         + '（空载荷永远不发往云端；要在云端清空请用界面上的【清空按钮】）');
       this._clearUnconfirmed(key);
@@ -3815,12 +4014,14 @@ const Store = {
       && (item?.reason === 'stale' || item?.reason === 'cleared-tombstone' || item?.reason === 'truncated'));
     if (stale) {
       console.warn(`[Store] ⛔ ${key} 后端版本仲裁拒绝旧写（云端 rev=${stale.cloudRev}，`
-        + `本地 rev=${stale.incomingRev}，reason=${stale.reason}），已放弃推送并等待云端覆盖本地`);
+        + `本地 rev=${stale.incomingRev}，reason=${stale.reason}），已放弃推送并拉取云端最新覆盖本地`);
       this._clearUnconfirmed(key);
       this._lastCloudKB = undefined;
       if (stale.cloudMeta && typeof stale.cloudMeta === 'object') {
         this._cloudMeta[key] = stale.cloudMeta;
       }
+      /* 立即【只读】拉取云端最新刷新本地，绝不让旧快照留在盘上继续污染其它标签页 / iframe */
+      try { await this.pullCloudOnly([key]); } catch (pullError) { /* 网络异常不影响本次拒绝 */ }
       return false;
     }
     /* 写入成功 → 同步本地版本表（后端返回的新版本为准），并刷新缓存的云端版本 */
@@ -5386,11 +5587,14 @@ const Store = {
     this._readOnlyPull = true;          // ⛔ 全程只读
     try {
       const payload = await this._fetchJSON('/api/data', { headers: { Accept: 'application/json' } });
+      /* 同步云端版本表：否则随后基于这份最新数据写入时 _bumpMeta 仍从旧 rev +1，
+         与云端撞号会让多标签页 / 跨设备版本仲裁失效，旧快照反而覆盖新组别。 */
+      this._applyCloudMeta(payload);
       const data = payload?.data || {};
       const wanted = Array.isArray(keys) && keys.length ? keys : null;
       const target = {};
       (wanted || Object.keys(data)).forEach(key => { target[key] = data[key]; });
-      const changed = this._applyCloud(target, { force: true });
+      const changed = this._applyCloud(target, { force: true, payload });
       this._mirrorLocal(changed);
       this._dispatchSync(changed, { forced: true, pulled: true });
       console.log(`[Store] 📥 已从云端拉取 ${changed.length} 项数据并重绘（本次未向云端发送任何修改）`);

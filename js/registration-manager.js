@@ -291,6 +291,7 @@
             <button class="btn btn-secondary" type="button" data-action="import-roster">导入名单</button>
             <button class="btn btn-primary" type="button" data-action="export-sheet">导出登记表</button>
             <button class="btn btn-secondary" type="button" data-action="import-sheet">导入登记表</button>
+            <button class="btn btn-danger-soft" type="button" data-action="clear-all-registrations" data-admin-only>🗑️ 清空所有报名</button>
             <input id="rosterImportFile" type="file" accept=".csv,.xlsx,.xls" hidden data-action="roster-input">
             <input id="registrationSheetFile" type="file" accept=".csv,.xlsx,.xls" hidden data-action="sheet-input">
           </div>
@@ -467,10 +468,81 @@
   }
 
   function modalBackdrop(content) {
-    ensureModalRoot().innerHTML = `
+    // 整体替换弹窗 DOM，清掉旧弹窗 / 旧确认框（事件为委托绑定，不会残留监听）
+    // 注意：不调用 closeModal()，避免把刚设置的 athleteModal 状态一并清空
+    const root = ensureModalRoot();
+    root.innerHTML = '';
+    root.innerHTML = `
       <div class="meet-modal-backdrop" data-action="modal-backdrop">
         <div class="meet-modal" role="dialog" aria-modal="true">${content}</div>
       </div>`;
+  }
+
+  const CLEAR_REGISTRATIONS_CONFIRM = '清空报名';
+
+  /** 危险操作二次确认：只清当前赛事报名及其派生数据，明确列出清空/保留范围 */
+  function openClearRegistrationsModal() {
+    const meet = getMeet();
+    if (!meet) { toast('请先创建或选择一场赛事', 'error'); return; }
+    const athletes = getAthletes();
+    const registrations = getRegistrations();
+    const heatsCount = Array.isArray(meet.heats) ? meet.heats.length : 0;
+    const scheduleCount = Array.isArray(meet.schedule?.entries) ? meet.schedule.entries.length : 0;
+    const eventsCount = Array.isArray(meet.events) ? meet.events.length : 0;
+    modalBackdrop(`
+      <div class="meet-modal-header"><h2>⚠️ 清空所有报名</h2>
+        <button class="meet-modal-close" type="button" data-action="close-modal" aria-label="关闭">✕</button></div>
+      <div class="meet-modal-body reg-clear-modal">
+        <p class="reg-clear-warn">此操作不可恢复，且仅针对当前赛事「${escapeHTML(meet.name || '赛事')}」，不影响其他届赛事。</p>
+        <ul class="reg-clear-list">
+          <li><b>将清空：</b>运动员 ${athletes.length} 人、报名 ${registrations.length} 条、预分组 ${heatsCount} 组、日程 ${scheduleCount} 项及成绩</li>
+          <li><b>将保留：</b>项目设置 ${eventsCount} 项、组别 ${getGroups().length} 个、单位 ${getUnits().length} 个、裁判、扫码二维码与赛事基本信息</li>
+        </ul>
+        <p class="reg-clear-tip">确定请手动输入 <code>${CLEAR_REGISTRATIONS_CONFIRM}</code> 后再点红色按钮：</p>
+        <input id="regClearConfirmInput" class="reg-clear-input" type="text" autocomplete="off"
+          placeholder="输入 ${CLEAR_REGISTRATIONS_CONFIRM}" data-action="clear-confirm-input"
+          aria-label="输入清空报名以确认">
+      </div>
+      <div class="meet-modal-footer">
+        <button class="btn btn-secondary" type="button" data-action="close-modal">取消</button>
+        <button class="btn btn-danger-soft" type="button" data-action="confirm-clear-registrations" disabled>我确认，清空所有报名</button>
+      </div>`);
+    window.setTimeout(() => document.getElementById('regClearConfirmInput')?.focus(), 30);
+  }
+
+  async function confirmClearRegistrations(button, event) {
+    if (event) { event.preventDefault(); event.stopPropagation(); }
+    // 严格校验当前弹窗确实是「清空所有报名」确认框，防止串绑 / 旧监听误触发
+    const input = document.getElementById('regClearConfirmInput');
+    const modalRoot = document.getElementById('registrationManagerModalRoot');
+    if (!input || !modalRoot || !modalRoot.textContent.includes('清空所有报名')) return;
+    if (input.value.trim() !== CLEAR_REGISTRATIONS_CONFIRM) {
+      toast(`请输入「${CLEAR_REGISTRATIONS_CONFIRM}」以确认`, 'error');
+      input.focus();
+      return;
+    }
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    button.textContent = '清空中…';
+    try {
+      const result = await MeetModel.clearCurrentRegistrations();
+      if (!result || result.ok === false) {
+        throw new Error(result?.error || '云端写入未确认，请联网后重试');
+      }
+      closeModal();
+      selectedAthleteIds.clear();
+      currentPage = 1;
+      invalidateCache();
+      render();
+      toast(`已清空「${getMeet()?.name || '当前赛事'}」的所有报名；项目、组别、单位、裁判与设置已保留`);
+    } catch (error) {
+      console.error('[报名管理] 清空所有报名失败', error);
+      button.disabled = false;
+      button.textContent = '我确认，清空所有报名';
+      invalidateCache();
+      renderTableBody();
+      toast(`清空失败：${error?.message || error}（数据未丢失，请联网后重试）`, 'error');
+    }
   }
 
   function openGroupModal(id = '') {
@@ -492,6 +564,8 @@
 
   function submitGroup(event) {
     event.preventDefault();
+    event.stopPropagation();
+    invalidateCache();   // 写前重读当前赛事最新数据，避免旧缓存丢掉别人刚加的组别
     const id = document.getElementById('regGroupEditId')?.value || '';
     const name = document.getElementById('regGroupName').value.trim();
     if (!name) { toast('请填写组别名称', 'error'); return; }
@@ -499,8 +573,14 @@
     if (groups.some(g => g.name === name && g.id !== id)) { toast(`组别「${name}」已存在`, 'error'); return; }
     const next = id ? groups.map(g => g.id === id ? { ...g, name } : g)
       : [...groups, { id: makeId('grp'), name }];
-    persist({ groups: next });
+    persist({ groups: next }, { allowSettingsRemoval: true });
+    invalidateCache();
+    const saved = getGroups();
     closeModal(); render();
+    if (!saved.some(g => g.name === name && (!id || g.id === id))) {
+      toast('其它页面刚更新了数据，已同步最新版本，请重新添加组别', 'error');
+      return;
+    }
     toast(id ? '组别已更新' : `已添加组别「${name}」`);
   }
 
@@ -555,6 +635,8 @@
 
   function submitUnit(event) {
     event.preventDefault();
+    event.stopPropagation();
+    invalidateCache();   // 写前重读当前赛事最新数据，避免旧缓存覆盖刚加的组别 / 单位
     const id = document.getElementById('regUnitEditId')?.value || '';
     const name = document.getElementById('regUnitName').value.trim();
     const shortName = document.getElementById('regUnitShortName').value.trim() || name;
@@ -584,7 +666,13 @@
       });
     }
     persist(patch);
+    invalidateCache();
+    const saved = getUnits();
     closeModal(); render();
+    if (!saved.some(u => normalizeUnitName(u.name) === normalizeUnitName(name) && (!id || u.id === id))) {
+      toast('其它页面刚更新了数据，已同步最新版本，请重新添加单位', 'error');
+      return;
+    }
     toast(id ? '单位已更新' : `已添加单位「${name}」`);
   }
 
@@ -603,7 +691,7 @@
       athletes: getAthletes().map(a => athleteUnitId(a) === id
         ? { ...a, unitId: '', unitName: '', className: oldKey && normalizeUnitName(a.className) === oldKey ? '' : a.className, groupId: '' }
         : a),
-    });
+    }, { allowSettingsRemoval: true });
     if (selectedGroup === 'unit:' + id) selectedGroup = '';
     closeTreeMenu(); render();
     toast(`单位已删除${members ? `，${members} 名运动员已转为未分配` : ''}`);
@@ -1337,6 +1425,8 @@
     root.addEventListener('click', event => {
       const el = event.target.closest('[data-action]');
       if (!el) return;
+      // 表单（添加组别 / 单位 / 运动员）由 submit 事件单独处理，click 阶段绝不串到清空报名
+      if (el.tagName === 'FORM') return;
       switch (el.getAttribute('data-action')) {
         case 'select': closeTreeMenu(); select(el.getAttribute('data-value') || ''); break;
         case 'tree-more': openTreeMenu(el); break;
@@ -1367,6 +1457,8 @@
         case 'import-sheet': importSheet(); break;
         case 'export-sheet': exportSheet(); break;
         case 'qr-registration': if (typeof QrRegistration !== 'undefined') QrRegistration.openPanel(); break;
+        case 'clear-all-registrations': openClearRegistrationsModal(); break;
+        case 'confirm-clear-registrations': confirmClearRegistrations(el, event); break;
         case 'close-modal': closeModal(); break;
         case 'modal-backdrop': if (event.target === el) closeModal(); break;
         default: break;
@@ -1399,17 +1491,29 @@
     });
 
     root.addEventListener('input', event => {
-      const el = event.target.closest('[data-action="roster-query"]');
+      const el = event.target.closest('[data-action]');
       if (!el) return;
-      rosterQuery = el.value;
-      currentPage = 1;
-      clearTimeout(queryTimer);
-      queryTimer = setTimeout(renderTableBody, 160);
+      switch (el.getAttribute('data-action')) {
+        case 'roster-query':
+          rosterQuery = el.value;
+          currentPage = 1;
+          clearTimeout(queryTimer);
+          queryTimer = setTimeout(renderTableBody, 160);
+          break;
+        case 'clear-confirm-input': {
+          const confirmBtn = document.querySelector('#registrationManagerModalRoot [data-action="confirm-clear-registrations"]');
+          if (confirmBtn) confirmBtn.disabled = el.value.trim() !== CLEAR_REGISTRATIONS_CONFIRM;
+          break;
+        }
+        default: break;
+      }
     });
 
     root.addEventListener('submit', event => {
       const form = event.target.closest('[data-action]');
       if (!form) return;
+      event.preventDefault();
+      event.stopPropagation();
       switch (form.getAttribute('data-action')) {
         case 'group-form': submitGroup(event); break;
         case 'unit-form': submitUnit(event); break;
@@ -1442,6 +1546,7 @@
     batchSetGroup, batchDeleteAthletes,
     importRoster, handleRosterFile,
     openExportSheetModal, exportSheet,
+    openClearRegistrationsModal, confirmClearRegistrations,
   };
 
   bindDelegatedEvents();

@@ -3517,6 +3517,49 @@
 .btn-danger-soft:hover { background: #fff0f0; }
 .btn-danger-soft:disabled { color: var(--text-tertiary); border-color: var(--border); opacity: .6; }
 
+/* 报名管理：清空所有报名的危险二次确认弹窗 */
+.reg-clear-warn {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fff2f2;
+  border: 1px solid #f6cfcf;
+  color: #b91c1c;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.reg-clear-list {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.9;
+}
+.reg-clear-list b { color: var(--text-primary); }
+.reg-clear-tip { margin: 0 0 8px; font-size: 13px; color: var(--text-secondary); }
+.reg-clear-tip code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: #d62828;
+  font-weight: 700;
+}
+.reg-clear-input {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 14px;
+  color: var(--text-primary);
+  background: #fff;
+}
+.reg-clear-input:focus {
+  outline: none;
+  border-color: #d62828;
+  box-shadow: 0 0 0 3px rgba(214, 40, 40, .12);
+}
+
 /* 表格：行高适中 + 紧凑图标操作 */
 .events-table th,
 .events-table td { padding: 10px 12px; vertical-align: middle; }
