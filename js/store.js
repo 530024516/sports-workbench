@@ -5234,6 +5234,24 @@ const Store = {
     return value;
   },
 
+  /**
+   * 扫码报名等「服务端 token 校验后权威写入」回写本地镜像：
+   * 直接沿用云端已确认的版本元数据，不递增本地 rev、不向云端推送旧缓存，
+   * 同时通知同源页面（报名管理 / 项目设置 / 总览 / 编排）刷新。
+   */
+  applyCloudConfirmedWrite(key, value, meta) {
+    if (meta && typeof meta === 'object') {
+      this._cloudMeta[key] = { ...(this._cloudMeta[key] || {}), ...meta };
+    }
+    this._clearUnconfirmed(key);
+    this._pendingWrites.delete(key);
+    this._failedWrites.delete(key);
+    this.cache.set(key, value);
+    this._mirrorLocal([key]);
+    this._dispatchSync([key], { cloudConfirmed: true });
+    return value;
+  },
+
   /** 返回「云端为空、本地有内容但版本不更新」的手动上传候选键（需求 2.2 / 3.1） */
   getManualUploadCandidates() {
     return [...this._manualUploadCandidates.keys()];

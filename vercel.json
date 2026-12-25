@@ -9,6 +9,12 @@
     },
     "api/admin.js": {
       "maxDuration": 10
+    },
+    "api/meet-mobile-submit.js": {
+      "maxDuration": 30
     }
-  }
+  },
+  "rewrites": [
+    { "source": "/api/meet-mobile/submit", "destination": "/api/meet-mobile-submit" }
+  ]
 }

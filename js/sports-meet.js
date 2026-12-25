@@ -365,6 +365,8 @@ function renderMeetWorkspace() {
       <div class="meet-toolbar-actions">
         <button class="btn btn-secondary" type="button" onclick="returnToMeetList()">← 返回赛事列表 / 切换赛事</button>
         <button class="btn btn-secondary" type="button" onclick="openMeetModal('${escapeHTML(meet.id)}')">编辑赛事</button>
+        ${meet.qrRegistrationEnabled === false ? '<span class="meet-qr-closed-badge" title="扫码报名已截止">扫码已截止</span>' : ''}
+        <button class="btn btn-secondary" type="button" onclick="QrRegistration.openPanel()" data-admin-only>📱 扫码报名</button>
         <button class="btn btn-primary" type="button" onclick="exportCurrentMeet()">📤 导出本届运动会</button>
       </div>
     </section>

@@ -85,6 +85,7 @@
       athletes: [], registrations: [], heats: [], laneCount: 4,
       referees: {}, schedule: null, results: {}, eventFormats: {},
       events: [], groups: [], units: [],
+      qrTokens: [], qrRegistrationEnabled: true,
     };
   }
 
@@ -279,6 +280,10 @@
     meet.events = events || [];
     meet.groups = Array.isArray(source.groups) ? source.groups : [];
     meet.units = Array.isArray(source.units) ? source.units : [];
+    meet.qrRegistrationEnabled = source.qrRegistrationEnabled !== false;
+    meet.qrTokens = Array.isArray(source.qrTokens)
+      ? source.qrTokens.filter(item => isPlainObject(item) && item.token)
+      : [];
     // 旧数据的性别/组别字段读取与保存时统一归一，不修改原始入参
     if (Array.isArray(meet.athletes)) {
       meet.athletes = meet.athletes.map(a => {

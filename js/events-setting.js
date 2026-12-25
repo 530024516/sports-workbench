@@ -144,6 +144,7 @@ function render() {
           <div class="events-toolbar-group">
             <button class="btn btn-primary" type="button" data-action="open-modal">＋ 添加项目</button>
             <button class="btn btn-secondary" type="button" data-action="import-trigger">批量导入项目</button>
+            <button class="btn btn-secondary" type="button" data-action="qr-registration" data-admin-only>📱 扫码报名</button>
             <input id="eventImportFile" type="file" accept=".csv,.txt,.xlsx,.xls,.json" hidden data-action="import-input">
           </div>
           <div class="events-toolbar-group">
@@ -477,6 +478,7 @@ function bindDelegatedEvents() {
     switch (action) {
       case 'open-modal': openEventModal(); break;
       case 'import-trigger': document.getElementById('eventImportFile')?.click(); break;
+      case 'qr-registration': if (typeof QrRegistration !== 'undefined') QrRegistration.openPanel(); break;
       case 'participation-filter': setParticipationFilter(el.getAttribute('data-value')); break;
       case 'close-modal': closeEventModal(); break;
       case 'modal-backdrop': if (event.target === el) closeEventModal(); break;

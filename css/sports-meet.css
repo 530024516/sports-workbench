@@ -4638,7 +4638,7 @@
   .sidebar, .topbar, .sports-meet-tabs, .sports-meet-workspace-header,
   .print-center-hero, .print-center-filters, .print-center-card, .print-center-grid,
   .schedule-toolbar, .meet-toolbar-actions, .btn, .alert, .meet-alert,
-  .arrange-toolbar, .schedule-format-panel, .meet-modal-backdrop, .ev-modal-backdrop {
+  .arrange-toolbar, .schedule-format-panel, .meet-modal-backdrop, .ev-modal-backdrop, .qr-modal-root {
     display: none !important;
   }
   .score-sheet-frame {
@@ -4648,4 +4648,46 @@
     width: 100% !important;
     height: auto !important;
   }
+}
+
+/* ================= 扫码报名（管理员二维码面板） ================= */
+.meet-qr-closed-badge {
+  display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px;
+  background: #fef3c7; color: #92400e; font-size: 12px; font-weight: 600;
+}
+.qr-modal-root { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; }
+.qr-modal-backdrop { position: absolute; inset: 0; background: rgba(15, 23, 42, .48); }
+.qr-modal-dialog {
+  position: relative; z-index: 1; width: min(860px, 94vw); max-height: 88vh; overflow: auto;
+  background: #fff; border-radius: 14px; box-shadow: 0 20px 60px rgba(15, 23, 42, .24);
+}
+.qr-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 20px 24px 12px; }
+.qr-modal-head h2 { margin: 0; font-size: 20px; }
+.qr-modal-sub { margin: 4px 0 0; font-size: 13px; color: #6b7280; }
+.qr-modal-switch { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 0 24px 14px; padding: 12px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; }
+.qr-switch-label { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; cursor: pointer; }
+.qr-switch-label input { width: 18px; height: 18px; }
+.qr-switch-hint { font-size: 12px; color: #64748b; }
+.qr-origin-notice { margin: 0 24px 14px; padding: 10px 14px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px; color: #92400e; font-size: 12px; line-height: 1.6; word-break: break-all; }
+.qr-modal-tabs { display: flex; gap: 4px; padding: 0 24px; border-bottom: 1px solid #e5e7eb; }
+.qr-modal-tab { min-height: 44px; padding: 0 16px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #4b5563; font-size: 14px; font-weight: 600; cursor: pointer; }
+.qr-modal-tab.active { color: #1d4ed8; border-bottom-color: #1d4ed8; }
+.qr-modal-body { padding: 16px 24px 24px; }
+.qr-scope-note { font-size: 13px; color: #6b7280; margin-bottom: 12px; }
+.qr-check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; margin-bottom: 14px; max-height: 220px; overflow: auto; }
+.qr-check-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #e5e7eb; border-radius: 8px; font-size: 14px; cursor: pointer; }
+.qr-check-item input { width: 16px; height: 16px; }
+.qr-actions-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.qr-result-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.qr-result-card { border: 1px solid #e5e7eb; border-radius: 10px; padding: 14px; text-align: center; }
+.qr-result-title { font-weight: 700; font-size: 15px; margin-bottom: 10px; }
+.qr-canvas { display: flex; justify-content: center; min-height: 168px; }
+.qr-canvas img, .qr-canvas canvas { width: 168px; height: 168px; image-rendering: pixelated; }
+.qr-result-url { font-size: 11px; color: #64748b; word-break: break-all; margin: 8px 0 10px; max-height: 44px; overflow: auto; }
+.qr-result-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; }
+.qr-error { color: #b91c1c; font-size: 13px; padding: 20px; }
+@media (max-width: 640px) {
+  .qr-modal-dialog { width: 100vw; max-height: 96vh; border-radius: 0; }
+  .qr-modal-head, .qr-modal-body { padding-left: 14px; padding-right: 14px; }
+  .qr-modal-tabs, .qr-modal-switch, .qr-origin-notice { margin-left: 14px; margin-right: 14px; padding-left: 0; padding-right: 0; }
 }

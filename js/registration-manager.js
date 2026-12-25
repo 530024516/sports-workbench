@@ -287,6 +287,7 @@
             <span class="reg-top-sub">${escapeHTML(getMeet()?.name || '赛事')} · ${allAthletes.length} 名运动员</span>
           </div>
           <div class="reg-top-actions">
+            <button class="btn btn-primary" type="button" data-action="qr-registration" data-admin-only>📱 扫码报名</button>
             <button class="btn btn-secondary" type="button" data-action="import-roster">导入名单</button>
             <button class="btn btn-primary" type="button" data-action="export-sheet">导出登记表</button>
             <button class="btn btn-secondary" type="button" data-action="import-sheet">导入登记表</button>
@@ -1365,6 +1366,7 @@
         case 'import-roster': importRoster(); break;
         case 'import-sheet': importSheet(); break;
         case 'export-sheet': exportSheet(); break;
+        case 'qr-registration': if (typeof QrRegistration !== 'undefined') QrRegistration.openPanel(); break;
         case 'close-modal': closeModal(); break;
         case 'modal-backdrop': if (event.target === el) closeModal(); break;
         default: break;

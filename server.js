@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const { handleAiRequest } = require('./lib/ai-core.js');
 const { handleDataRequest } = require('./lib/data-api.js');
+const { handleMeetMobileSubmit } = require('./lib/meet-mobile-api.js');
 const { handleDbTestRequest } = require('./lib/db-test.js');
 const { handleAdminRequest } = require('./lib/admin-core.js');
 const { requireAdmin } = require('./lib/admin-auth.js');
@@ -137,6 +138,11 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/db-test') {
     guardAsync(() => handleDbTestRequest(req, res), res, '/api/db-test');
+    return;
+  }
+  /* 扫码报名：无需管理员密码，由 meet.qrTokens 有效 token 授权，服务端用同一套规则校验后写入 */
+  if (pathname === '/api/meet-mobile/submit') {
+    guardAsync(() => handleMeetMobileSubmit(req, res, { maxBodyBytes: DATA_MAX_BODY_BYTES }), res, pathname);
     return;
   }
   /* ⛔ 权限闸门（安全底线）：GET 放行，POST/PUT/DELETE 必须带 X-Admin-Password。
