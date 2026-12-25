@@ -22,6 +22,7 @@
   let syncTimer = null;
   let persistedAt = 0;
   let importing = false;  // 导入中防重复点击（文件选择与校验/写入全程互斥）
+  let lastSyncedMeetHash = '';
   let athleteModal = null; // { editId, events, showAll, selected:Set<normalizedName>, existingRegs:[] }
 
   function escapeHTML(value) {
@@ -80,12 +81,10 @@
     const groups = groupsArg || (Array.isArray(meet.groups) ? meet.groups : []);
     const units = (Array.isArray(meet.units) ? meet.units : []).map(unit => ({ ...unit }));
     const known = new Set(units.map(unit => normalizeUnitName(unit.name)).filter(Boolean));
-    let added = 0;
-    let updated = 0;
     units.forEach(unit => {
       if (!unit.groupId) {
         const gid = inferGroupId(unit.name, groups);
-        if (gid) { unit.groupId = gid; unit.groupIds = [gid]; updated += 1; }
+        if (gid) { unit.groupId = gid; unit.groupIds = [gid]; }
       }
     });
     const consider = record => {
@@ -95,14 +94,13 @@
       known.add(key);
       const gid = inferGroupId(name, groups);
       units.push({ id: makeId('unit'), name, shortName: name, groupId: gid, groupIds: gid ? [gid] : [] });
-      added += 1;
     };
     (Array.isArray(meet.athletes) ? meet.athletes : []).forEach(consider);
     (Array.isArray(meet.registrations) ? meet.registrations : []).forEach(consider);
-    if (added || updated) {
-      try { persist({ units }); }
-      catch (error) { console.warn('[报名管理] 自动识别单位未写入云端：', error); }
-    }
+    /* ⛔ 渲染期绝不写回云端：以前这里调用 persist({ units })，
+       一旦某个单位缺 groupId 或发现新单位名，每次 render() 都会触发一次写入 →
+       BroadcastChannel / storage → 其它页面重绘 → 再写回 → 同步死循环 + 控制台刷屏。
+       现在只做内存补全；用户真正保存 / 导入时会把这份 units 一起写进当前赛事。 */
     return units;
   }
 
@@ -135,7 +133,16 @@
   function getRegistrations() { return getData().registrations; }
   function persist(patch, options = {}) {
     persistedAt = Date.now();
-    const result = MeetModel.patchCurrent(patch, options);
+    const nextPatch = { ...(patch || {}) };
+    /* 渲染期不写回云端；但用户真正保存时把内存自动识别到的新单位一并落盘，
+       这样刷新/清空报名后单位字典不会丢，同时完全避免 render → write 死循环。 */
+    if (nextPatch.units === undefined && getMeet()) {
+      const savedUnits = Array.isArray(getMeet().units) ? getMeet().units : [];
+      const known = new Set(savedUnits.map(u => normalizeUnitName(u.name)).filter(Boolean));
+      const units = getUnits();
+      if (units.some(u => !known.has(normalizeUnitName(u.name)))) nextPatch.units = units;
+    }
+    const result = MeetModel.patchCurrent(nextPatch, options);
     invalidateCache();
     return result;
   }
@@ -359,6 +366,9 @@
         </div>
       </section>
     `;
+    const renderedMeet = getMeet();
+    lastSyncedMeetHash = typeof Store !== 'undefined' && typeof Store._contentHash === 'function'
+      ? Store._contentHash(renderedMeet) : JSON.stringify(renderedMeet || null);
   }
 
   function athleteRowsHTML(rows) {
@@ -1056,6 +1066,8 @@
   /** 同步触发文件选择；任何前置 await 都会让浏览器拦截弹窗导致「点击无反应」 */
   function triggerImportInput(inputId) {
     if (importing) { toast('正在导入中，请勿重复点击', 'error'); return; }
+    // 防御旧版本残留的全屏遮罩挡住导入按钮（当前版本只渲染 2px 顶部细进度条）
+    document.getElementById('store-loading')?.remove();
     const input = document.getElementById(inputId);
     if (!input) { toast('导入控件尚未就绪，请刷新页面后重试', 'error'); return; }
     input.click();
@@ -1606,11 +1618,19 @@
       if (event.key === 'Escape') { closeModal(); closeTreeMenu(); }
     });
 
-    // 仅外部同步刷新：本模块自己写入的 store:sync 不重复重绘
+    // 仅外部同步刷新：本模块自己写入、或内容未变化的 store:sync 一律不重绘
     window.addEventListener('store:sync', () => {
       if (Date.now() - persistedAt < 600) return;
       clearTimeout(syncTimer);
-      syncTimer = setTimeout(() => { invalidateCache(); render(); }, 160);
+      syncTimer = setTimeout(() => {
+        const meet = MeetModel.getCurrentMeet();
+        const hash = typeof Store !== 'undefined' && typeof Store._contentHash === 'function'
+          ? Store._contentHash(meet) : JSON.stringify(meet || null);
+        if (hash === lastSyncedMeetHash) return;
+        lastSyncedMeetHash = hash;
+        invalidateCache();
+        render();
+      }, 160);
     });
   }
 

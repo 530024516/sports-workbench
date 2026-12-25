@@ -535,12 +535,19 @@ window.addEventListener('message', event => {
   }
 });
 
-/* 首次就绪时决定展示列表还是工作区；后续同步不再重置用户当前视图 */
+/* 首次就绪时决定展示列表还是工作区；
+   本地优先渲染下 Store.onReady 会先于云端 GET 触发一次，云端带回赛事后必须允许重绘，
+   否则会一直停在「还没有创建任何赛事」且永远进不了工作区。
+   用「赛事 id 清单 + 当前赛事」签名去重，后续同内容同步不重置用户当前视图。 */
+let meetBootSignature = '';
 Store.onReady(() => {
-  if (meetBooted) return;
-  meetBooted = true;
   const hash = parseHash();
   const box = MeetModel.readContainer();
+  const signature = `${box.currentMeetId}|${box.meets.map(m => m.id).join(',')}|${hash.meet}|${hash.tab}`;
+  if (meetBooted && signature === meetBootSignature) return;
+  if (meetBooted && box.meets.some(m => String(m.id) === currentMeetId)) return;
+  meetBooted = true;
+  meetBootSignature = signature;
   const requestedMeet = hash.meet && MeetModel.getMeet(String(hash.meet), box)
     ? String(hash.meet) : '';
   if (requestedMeet) {
@@ -548,6 +555,7 @@ Store.onReady(() => {
     activeTabId = sportsMeetTabs.some(tab => tab.id === hash.tab) ? hash.tab : 'overview';
     renderMeetWorkspace();
   } else {
+    currentMeetId = '';
     renderMeetList();
   }
 });

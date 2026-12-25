@@ -141,7 +141,7 @@ const UNIT_GENERATING_TTL_MS = 60 * 60 * 1000;
  *    localStorage，表现就是"刷新一下主键立刻变 0 条"，日志还会打"本次无差异"。
  *    如果你的控制台里看不到下面这行，说明浏览器还在用缓存里的旧 store.js —— 先硬刷（Cmd+Shift+R）。
  */
-const STORE_BUILD = 'v11-pe_students 彻底退役 / 启动自动清理本地废弃键 2026-11-07';
+const STORE_BUILD = 'v12-跨页同步总线去重与自回声防护 2026-12-25';
 /**
  * 「静默本地模式」持续时间：载入离线资源等纯本地操作期间，
  * 不发 GET、不重连、云端失败也不弹超时，时间一到自动恢复（无需定时器，惰性判断）。
@@ -484,6 +484,16 @@ const Store = {
   _seenSyncIds: new Set(),
   _appliedBusRev: new Map(),
   _bootHandshakeDone: false,
+  /* 🛑 同步死循环闸门：
+     isCurrentPageWriting = 本页正在写 localStorage / 广播，自身回声一律忽略；
+     _ownWriteUntil 覆盖写完后同一事件循环的 iframe / storage 回声；
+     _appliedBusHash / _dispatchDedup / _readLogDedup 做内容级去重与事件防抖。 */
+  isCurrentPageWriting: false,
+  _ownWriteUntil: 0,
+  _appliedBusHash: new Map(),
+  _dispatchDedup: new Map(),
+  _readLogDedup: new Map(),
+  _lastStalePullAt: new Map(),
 
   async start() {
     console.log(`[Store] 载入 store.js ${STORE_BUILD}`);
@@ -2281,6 +2291,9 @@ const Store = {
       // 记录权威云端快照（含无差异分支），供补推 / 推送前的版本仲裁使用
       this._lastCloudValues.set(key, next);
       if (JSON.stringify(current === undefined ? null : current) === JSON.stringify(next)) {
+        /* 内容一致也要对齐版本表：否则本地 rev 停在 0、云端 rev 已前进，
+           用户下一次真实编辑会被写入前仲裁误判成「旧快照」而拒绝。 */
+        this._syncMetaToCloud(key, next);
         // 云端带回非空数据 → 顺手刷新备份，保证备份永远是最新那一份
         if (this._isMeetKey(key) && this._countOf(next) > 0) this._updateBackup(key, next, {});
         if (cloudRegistrationsCleared) this._dropMainMeetBackup('云端已确认当前赛事报名清空');
@@ -2507,9 +2520,50 @@ const Store = {
    * ⚠️ 各模块是 iframe 隔离的（报名页改的数据，赛程页收不到本窗口的事件），
    *    所以要往 parent / top 也发一份；兄弟 iframe 之间靠下面的 storage 监听打通。
    */
+  /** 内容 hash（FNV-1a）：跨页面同步只比较内容是否真的变了，避免同数据反复重绘 */
+  _contentHash(value) {
+    try {
+      const text = JSON.stringify(value === undefined ? null : value) ?? 'null';
+      let hash = 0x811c9dc5;
+      for (let i = 0; i < text.length; i += 1) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193);
+      }
+      return `${text.length}_${(hash >>> 0).toString(36)}`;
+    } catch (error) {
+      return '';
+    }
+  },
+
+  /** 本页写入回声窗口：写盘 / 广播期间及其后极短窗口内的跨页事件一律忽略 */
+  _beginOwnWrite() {
+    this.isCurrentPageWriting = true;
+    this._ownWriteUntil = Date.now() + 250;
+  },
+  _endOwnWrite() {
+    this.isCurrentPageWriting = false;
+    this._ownWriteUntil = Date.now() + 250;
+  },
+  _isOwnWriteEcho() {
+    return this.isCurrentPageWriting || Date.now() < this._ownWriteUntil;
+  },
+
   _dispatchSync(changed, extra = {}) {
     if (typeof window === 'undefined') return;
-    const detail = { mode: this.mode, changed, at: Date.now(), ...extra };
+    /* 防抖去重：同一批变更 + 同一原因在 120ms 内只派发一次 store:sync，
+       杜绝 BroadcastChannel 与 storage 双通道、父子 iframe 转发叠加导致的重绘风暴。 */
+    const signature = `${(changed || []).join(',')}|${extra.reason || ''}|${extra.crossDocument ? 1 : 0}`
+      + `|${extra.localWrite ? 1 : 0}|${extra.forced ? 1 : 0}|${extra.restored ? 1 : 0}`;
+    const now = Date.now();
+    const lastDispatch = this._dispatchDedup.get(signature) || 0;
+    if (now - lastDispatch < 120) return;
+    this._dispatchDedup.set(signature, now);
+    if (this._dispatchDedup.size > 200) {
+      for (const [sig, at] of this._dispatchDedup) {
+        if (now - at > 1000) this._dispatchDedup.delete(sig);
+      }
+    }
+    const detail = { mode: this.mode, changed, at: now, ...extra };
     const fire = target => {
       try {
         const Ctor = typeof target.CustomEvent === 'function' ? target.CustomEvent : CustomEvent;
@@ -2538,6 +2592,8 @@ const Store = {
     this._crossBound = true;
     this._initSyncBus();
     window.addEventListener('storage', event => {
+      // 本页刚写完 localStorage 的回声（含同源 iframe 转发）直接忽略，绝不引发二次同步
+      if (this._isOwnWriteEcho()) return;
       const key = event.key;
       if (!key || !STORE_KEYS.includes(key)) return;
       /* ✅ 明确的清空指令优先于一切本地保护：
@@ -2642,6 +2698,7 @@ const Store = {
   /** 接收总线消息：去重 + Lamport 时钟 + 仅按元数据触发共享存储的版本比对 */
   _onBusMessage(msg) {
     if (!msg || typeof msg !== 'object' || !msg.id) return;
+    if (this._isOwnWriteEcho()) return;
     if (msg.deviceId && msg.deviceId === this.deviceId()) return;
     if (this._seenSyncIds.has(msg.id)) return;
     this._rememberSyncId(msg.id);
@@ -2715,7 +2772,12 @@ const Store = {
         return false;
       }
     }
-    if (JSON.stringify(current === undefined ? null : current) === JSON.stringify(next)) return false;
+    const nextHash = this._contentHash(next);
+    if (nextHash && nextHash === this._appliedBusHash.get(key)) return false;
+    if (JSON.stringify(current === undefined ? null : current) === JSON.stringify(next)) {
+      if (nextHash) this._appliedBusHash.set(key, nextHash);
+      return false;
+    }
     /* 🛡️ 多标签页防旧快照覆盖新组别：写盘者版本不高于本页、且丢了本页已有的
        组别/单位/项目时，这是旧页面回写的过期快照，绝不接受它覆盖缓存。 */
     const localRevBefore = this._metaOf(key, current).rev;
@@ -2728,6 +2790,7 @@ const Store = {
     }
     this.cache.set(key, next);
     this._appliedBusRev.set(key, { rev: peerRev, at: Date.now() });
+    if (nextHash) this._appliedBusHash.set(key, nextHash);   // 只更新内存缓存 + 通知重绘，绝不触发写入 / 拉取
     console.log(`[Store] 🔄 同步其它页面的 ${key}（rev=${peerRev}，via=${extra.via || 'storage'}）`);
     this._dispatchSync([key], { crossDocument: true, ...extra });
     return true;
@@ -2866,8 +2929,17 @@ const Store = {
     const value = this.cache.get(key);
     const result = value === undefined ? fallback : value;
     if (this._isMeetKey(key)) {
-      console.log(`[Store] 读取键：${key}，报名数据：${this._countOf(result)}条`
-        + `，赛程：${Array.isArray(result?.schedule?.entries) ? `${result.schedule.entries.length} 个时段` : '无'}`);
+      /* 报名管理一次 render() 会读取几十次同一份赛事；相同内容 1.5 秒内只打一条日志，
+         避免控制台被「读取键：pe_sports_meet_v1」刷屏，数据真正变化时才再打。 */
+      const count = this._countOf(result);
+      const schedule = Array.isArray(result?.schedule?.entries) ? `${result.schedule.entries.length} 个时段` : '无';
+      const signature = `${count}|${schedule}`;
+      const now = Date.now();
+      const last = this._readLogDedup.get(key);
+      if (!last || last.signature !== signature || now - last.at > 1500) {
+        this._readLogDedup.set(key, { signature, at: now });
+        console.log(`[Store] 读取键：${key}，报名数据：${count}条，赛程：${schedule}`);
+      }
     }
     return result;
   },
@@ -2999,13 +3071,17 @@ const Store = {
     if (this._isMeetKey(key)) {
       console.log(`[Store] 写入键：${key}，写入前报名数据：${this._countOf(before)}条，写入后报名数据：${this._countOf(merged)}条`);
     }
+    this._beginOwnWrite();   // 写盘 + 广播期间，自身回声绝不回流成本页二次同步
     try {
       localStorage.setItem(key, JSON.stringify(merged));
       this._clearMirrorFailure(key);
+      if (this._meta[key]) this._appliedBusHash.set(key, this._contentHash(merged));
       // 📡 只广播「键 + 新 rev」，其它页面据此从共享 localStorage 按版本仲裁读取
       if (this._localWrites.has(key)) this._broadcastSyncMeta(key, this._meta[key]);
     } catch (error) {
       this._reportMirrorFailure(key, error);
+    } finally {
+      this._endOwnWrite();
     }
     /* 🧹 正常保存成功后立刻清掉这个键的旧 __local_backup 镜像：
        主键已经是最新数据，旧镜像留着只会被误当成"可恢复的旧数据"，还会越堆越大。 */
@@ -4155,12 +4231,17 @@ const Store = {
       console.warn(`[Store] ⛔ ${key} 后端版本仲裁拒绝旧写（云端 rev=${stale.cloudRev}，`
         + `本地 rev=${stale.incomingRev}，reason=${stale.reason}），已放弃推送并拉取云端最新覆盖本地`);
       this._clearUnconfirmed(key);
+      this._localWrites.delete(key);   // 后端已拒绝这份旧写，绝不再把它当成可自动推送的本地新写入
       this._lastCloudKB = undefined;
       if (stale.cloudMeta && typeof stale.cloudMeta === 'object') {
         this._cloudMeta[key] = stale.cloudMeta;
       }
-      /* 立即【只读】拉取云端最新刷新本地，绝不让旧快照留在盘上继续污染其它标签页 / iframe */
-      try { await this.pullCloudOnly([key]); } catch (pullError) { /* 网络异常不影响本次拒绝 */ }
+      /* 安静接受后端拒绝并【只读】拉取云端最新；同一键 1 秒内只拉一次，绝不反复重试写入/拉取 */
+      const lastPull = this._lastStalePullAt.get(key) || 0;
+      if (Date.now() - lastPull > 1000) {
+        this._lastStalePullAt.set(key, Date.now());
+        try { await this.pullCloudOnly([key]); } catch (pullError) { /* 网络异常不影响本次拒绝 */ }
+      }
       return false;
     }
     /* 写入成功 → 同步本地版本表（后端返回的新版本为准），并刷新缓存的云端版本 */
@@ -4176,7 +4257,8 @@ const Store = {
       this._meta[key] = next;
       this._cloudMeta[key] = next;
       this._saveMeta();
-      this._broadcastSyncMeta(key, next);
+      this._beginOwnWrite();
+      try { this._broadcastSyncMeta(key, next); } finally { this._endOwnWrite(); }
     }
     if (key === KB_INTEGRITY_KEY) this._lastCloudKB = value;
     return true;
@@ -4207,7 +4289,8 @@ const Store = {
     }
     /* 清空 / 删除同样需要版本递增 + clearedAt 墓碑，不能被旧缓存反向覆盖（需求 3.4） */
     const meta = this._bumpMeta(key, { clear: true, clearedAt: Date.now() });
-    this._broadcastSyncMeta(key, meta);
+    this._beginOwnWrite();
+    try { this._broadcastSyncMeta(key, meta); } finally { this._endOwnWrite(); }
     await this._fetchJSON('/api/data', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

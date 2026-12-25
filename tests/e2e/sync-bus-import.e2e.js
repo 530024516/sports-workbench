@@ -28,6 +28,7 @@ function makeContainer(athletes = []) {
 
 const logs = { a: [], b: [] };
 const posts = [];
+let gets = 0;
 
 (async () => {
   const browser = await puppeteer.launch({ headless: 'new', args: ['--no-sandbox'], protocolTimeout: 30000 });
@@ -44,6 +45,7 @@ const posts = [];
       if (!url.includes('/api/data')) return req.continue();
       if (process.env.PE_DEBUG) console.log('[MOCK]', req.method(), url, (req.postData?.() || '').slice(0, 120));
       if (req.method() === 'GET') {
+        gets += 1;
         return req.respond({
           status: 200, contentType: 'application/json',
           body: JSON.stringify({
@@ -180,6 +182,47 @@ const posts = [];
     }));
     check('刷新后导入的运动员与组别仍在', afterReload.rows === 2 && afterReload.groups >= 2,
       JSON.stringify(afterReload));
+
+    // ⑤ 真实运动会工作区（sports-meet.html + 多个 iframe）：导入可点、无读取刷屏、无循环请求
+    const wLogs = [];
+    const W = await context.newPage();
+    await W.setViewport({ width: 1440, height: 900 });
+    await W.evaluateOnNewDocument(() => {
+      localStorage.setItem('isAdmin', 'true');
+      localStorage.setItem('pe_admin_password', 'e2e-test-password');
+    });
+    await attachCloud(W);
+    W.on('console', msg => wLogs.push(msg.text()));
+    globalThis.__wLogs = wLogs;
+    await W.goto(`${BASE}/sports-meet.html#meet=m1&tab=registration`, { waitUntil: 'domcontentloaded' });
+    const regFrame = await W.waitForFrame(frame => frame.url().includes('registration.html'), { timeout: 15000 });
+    await regFrame.waitForSelector('#registrationManager [data-action="import-roster"]', { timeout: 10000 });
+    await sleep(600);
+    const getsBeforeImport = gets;
+    const postsBeforeWorkspace = posts.length;
+    const chooserW = W.waitForFileChooser({ timeout: 5000 });
+    await regFrame.click('#registrationManager [data-action="import-roster"]');
+    await (await chooserW).accept([csvPath]);
+    // 等待工作区内导入真正完成（共 4 名运动员：原有 2 + 本次 2）
+    await regFrame.waitForFunction(() => document.querySelectorAll('#registrationManager .reg-athlete-table tbody tr').length >= 4,
+      { polling: 100, timeout: 10000 });
+    const workspaceAfter = await regFrame.evaluate(() => ({
+      rows: document.querySelectorAll('#registrationManager .reg-athlete-table tbody tr').length,
+      groups: document.querySelectorAll('#registrationManager .reg-tree-group').length,
+      toast: document.querySelector('.toast')?.textContent || '',
+    }));
+    const idleGets = gets;
+    const idlePosts = posts.length;
+    await sleep(1500);
+    const readSpam = wLogs.filter(line => line.includes('读取键：pe_sports_meet_v1')).length;
+    const crossLoop = wLogs.filter(line => line.includes('检测到其它页面更新了')).length;
+    check('工作区 iframe 内导入可点且立即显示结果，无读取刷屏/循环请求',
+      workspaceAfter.rows >= 2 && workspaceAfter.groups >= 2
+      && readSpam <= 12 && crossLoop <= 3
+      && gets === idleGets && posts.length === idlePosts
+      && posts.length > postsBeforeWorkspace && getsBeforeImport < gets,
+      `结果=${JSON.stringify(workspaceAfter)} 读取日志=${readSpam} 跨页日志=${crossLoop}`
+      + ` 空闲 GET=${gets - idleGets} POST=${posts.length - idlePosts}`);
   } finally {
     await browser.close();
     try { fs.unlinkSync(csvPath); } catch (error) { /* 忽略 */ }
@@ -193,5 +236,6 @@ const posts = [];
   console.error('--- A 日志尾部 ---\n' + logs.a.slice(-40).join('\n'));
   console.error('--- B 日志尾部 ---\n' + logs.b.slice(-40).join('\n'));
   console.error('--- POST ---\n' + JSON.stringify(posts));
+  console.error('--- W 日志尾部 ---\n' + (globalThis.__wLogs || []).slice(-30).join('\n'));
   process.exitCode = 1;
 });
