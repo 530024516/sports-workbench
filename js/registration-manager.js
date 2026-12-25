@@ -21,6 +21,7 @@
   let queryTimer = null;
   let syncTimer = null;
   let persistedAt = 0;
+  let importing = false;  // 导入中防重复点击（文件选择与校验/写入全程互斥）
   let athleteModal = null; // { editId, events, showAll, selected:Set<normalizedName>, existingRegs:[] }
 
   function escapeHTML(value) {
@@ -1040,61 +1041,143 @@
     renderTableBody();
   }
 
-  function importRoster() { document.getElementById('rosterImportFile')?.click(); }
-  function importSheet() { document.getElementById('registrationSheetFile')?.click(); }
+  /* ============ 导入：同步绑定 + 同步触发文件选择 + 强一致写入 ============ */
+  // 事件委托在脚本加载时（DOMContentLoaded / Store.start 之前）就同步绑定完成；
+  // 文件选择框的 .click() 必须在用户点击的同步执行上下文中触发，绝不放到 await 之后。
+
+  function setImportBusy(busy) {
+    importing = busy;
+    document.querySelectorAll('#registrationManager [data-action="import-roster"],'
+      + '#registrationManager [data-action="import-sheet"],'
+      + '#registrationManager [data-action="clear-all-registrations"]')
+      .forEach(btn => { btn.disabled = busy; });
+  }
+
+  /** 同步触发文件选择；任何前置 await 都会让浏览器拦截弹窗导致「点击无反应」 */
+  function triggerImportInput(inputId) {
+    if (importing) { toast('正在导入中，请勿重复点击', 'error'); return; }
+    const input = document.getElementById(inputId);
+    if (!input) { toast('导入控件尚未就绪，请刷新页面后重试', 'error'); return; }
+    input.click();
+  }
+  function importRoster() { triggerImportInput('rosterImportFile'); }
+  function importSheet() { triggerImportInput('registrationSheetFile'); }
+
+  function readFileBuffer(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('文件读取失败，请重新选择文件'));
+      const isExcel = typeof XLSX !== 'undefined' && /\.(xlsx|xls)$/i.test(file.name);
+      if (isExcel) reader.readAsArrayBuffer(file);
+      else reader.readAsText(file);
+    });
+  }
+
+  /** 合并组别/单位等非报名设置：只补充新增项，不因导入丢掉别人刚加的设置 */
+  function mergeSettingsList(base, incoming) {
+    const out = (Array.isArray(base) ? base : []).map(item => ({ ...item }));
+    const keyOf = item => normalizeUnitName(item?.name || '') || String(item?.id || '');
+    const known = new Set(out.map(keyOf).filter(Boolean));
+    (Array.isArray(incoming) ? incoming : []).forEach(item => {
+      const key = keyOf(item);
+      if (!key || known.has(key)) return;
+      known.add(key);
+      out.push({ ...item });
+    });
+    return out;
+  }
+
+  /**
+   * 导入统一写当前赛事：写前拉取云端最新，基于最新 meet 合并设置，
+   * 走 writeCurrentCritical（带当前 meetId 与递增 rev）并【等待版本仲裁完成】。
+   */
+  async function persistImportPatch(patch, label) {
+    const meet = MeetModel.readCurrent();
+    if (!meet) throw new Error('请先创建或选择一场赛事');
+    if (typeof Store !== 'undefined' && typeof Store.pullCloudOnly === 'function'
+      && Store.cloudState !== 'off') {
+      try { await Store.pullCloudOnly([MeetModel.KEY]); }
+      catch (error) { console.warn('[报名管理] 导入前拉取云端失败，基于最新本地数据继续：', error); }
+    }
+    const latest = MeetModel.readCurrent({ meetId: meet.id }) || meet;
+    const merged = {
+      ...patch,
+      groups: patch.groups === undefined ? undefined : mergeSettingsList(latest.groups, patch.groups),
+      units: patch.units === undefined ? undefined : mergeSettingsList(latest.units, patch.units),
+    };
+    Object.keys(merged).forEach(k => { if (merged[k] === undefined) delete merged[k]; });
+    const result = await MeetModel.writeCurrentCritical(merged, { meetId: latest.id, label });
+    if (!result || result.ok === false) {
+      if (result?.localSaved && !result?.adminRequired) {
+        return { ...result, offline: true };
+      }
+      throw new Error(result?.error || '云端版本仲裁未确认，请联网后重试（数据已保留在本机）');
+    }
+    invalidateCache();
+    return result;
+  }
+
+  /** 导入全流程：明确中文提示 + 防重复点击 + 解析/写入失败 toast，绝不静默 */
+  function withImportGuard(label, task) {
+    if (importing) { toast('正在导入中，请勿重复点击', 'error'); return; }
+    setImportBusy(true);
+    toast(`正在${label}…`, 'info');
+    Promise.resolve().then(task)
+      .catch(error => {
+        console.error(`[报名管理] ${label}失败`, error);
+        toast(`${label}失败：${error?.message || error || '未知错误'}`, 'error');
+      })
+      .finally(() => setImportBusy(false));
+  }
 
   /** 导入名单：支持 CSV/Excel，列含 单位/班级/姓名/性别/学号 */
   function handleRosterFile(event) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const rows = readSheetRows(file, reader.result);
-        if (!rows.length) throw new Error('文件为空');
-        const header = rows[0].map(h => String(h || '').trim());
-        const col = name => header.findIndex(h => h.includes(name));
-        const idx = { unit: col('单位'), className: col('班级'), name: col('姓名'), gender: col('性别'), studentNo: col('学号') };
-        if (idx.name < 0) throw new Error('缺少「姓名」列');
-        const beforeUnitNames = new Set(getUnits().map(u => u.name));
-        const units = getUnits();
-        const groups = getGroups();
-        const additions = [];
-        rows.slice(1).forEach(row => {
-          const name = String(row[idx.name] ?? '').trim();
-          if (!name) return;
-          const unitName = idx.unit >= 0 ? String(row[idx.unit] ?? '').trim() : '';
-          const className = idx.className >= 0 ? String(row[idx.className] ?? '').trim() : unitName;
-          const genderRaw = idx.gender >= 0 ? String(row[idx.gender] ?? '').trim().toLowerCase() : '';
-          const gender = ['1', '男', 'male', 'm'].includes(genderRaw) ? 'male'
-            : ['2', '女', 'female', 'f'].includes(genderRaw) ? 'female' : '';
-          const unitKey = normalizeUnitName(unitName || className);
-          let unit = unitKey ? units.find(u => normalizeUnitName(u.name) === unitKey) : null;
-          if (unitKey && !unit) {
-            unit = { id: makeId('unit'), name: unitName || className, shortName: unitName || className, groupId: inferGroupId(unitName || className, groups), groupIds: [] };
-            units.push(unit);
-          }
-          additions.push({
-            id: makeId('ath'), name, gender,
-            unitId: unit?.id || '', unitName: unit?.name || '',
-            className: className || unit?.name || '',
-            studentNo: idx.studentNo >= 0 ? String(row[idx.studentNo] ?? '').trim() : '',
-            groupId: unit?.groupId || (groups[0]?.id || ''),
-          });
+    withImportGuard('导入名单', async () => {
+      const buffer = await readFileBuffer(file);
+      toast('正在校验名单…', 'info');
+      const rows = readSheetRows(file, buffer);
+      if (!rows.length) throw new Error('文件为空');
+      const header = rows[0].map(h => String(h || '').trim());
+      const col = name => header.findIndex(h => h.includes(name));
+      const idx = { unit: col('单位'), className: col('班级'), name: col('姓名'), gender: col('性别'), studentNo: col('学号') };
+      if (idx.name < 0) throw new Error('缺少「姓名」列');
+      const beforeUnitNames = new Set(getUnits().map(u => u.name));
+      const groups = getGroups();
+      const units = getUnits().map(u => ({ ...u }));
+      const additions = [];
+      rows.slice(1).forEach(row => {
+        const name = String(row[idx.name] ?? '').trim();
+        if (!name) return;
+        const unitName = idx.unit >= 0 ? String(row[idx.unit] ?? '').trim() : '';
+        const className = idx.className >= 0 ? String(row[idx.className] ?? '').trim() : unitName;
+        const genderRaw = idx.gender >= 0 ? String(row[idx.gender] ?? '').trim().toLowerCase() : '';
+        const gender = ['1', '男', 'male', 'm'].includes(genderRaw) ? 'male'
+          : ['2', '女', 'female', 'f'].includes(genderRaw) ? 'female' : '';
+        const unitKey = normalizeUnitName(unitName || className);
+        let unit = unitKey ? units.find(u => normalizeUnitName(u.name) === unitKey) : null;
+        if (unitKey && !unit) {
+          unit = { id: makeId('unit'), name: unitName || className, shortName: unitName || className, groupId: inferGroupId(unitName || className, groups), groupIds: [] };
+          units.push(unit);
+        }
+        additions.push({
+          id: makeId('ath'), name, gender,
+          unitId: unit?.id || '', unitName: unit?.name || '',
+          className: className || unit?.name || '',
+          studentNo: idx.studentNo >= 0 ? String(row[idx.studentNo] ?? '').trim() : '',
+          groupId: unit?.groupId || inferGroupId(unitName || className, groups) || (groups[0]?.id || ''),
         });
-        if (!additions.length) throw new Error('没有解析到运动员');
-        persist({ units, athletes: [...getAthletes(), ...additions] });
-        const newUnits = getUnits().filter(u => !beforeUnitNames.has(u.name));
-        render();
-        toast(`已导入 ${additions.length} 名运动员${newUnits.length ? `，自动新增 ${newUnits.length} 个单位` : ''}`);
-      } catch (error) {
-        window.alert(`名单导入失败：${error.message}`);
-      }
-    };
-    const isExcel = typeof XLSX !== 'undefined' && /\.(xlsx|xls)$/i.test(file.name);
-    if (isExcel) reader.readAsArrayBuffer(file);
-    else reader.readAsText(file);
+      });
+      if (!additions.length) throw new Error('没有解析到运动员');
+      toast('正在写入当前赛事并等待云端版本仲裁…', 'info');
+      const saved = await persistImportPatch({ units, athletes: [...getAthletes(), ...additions] }, '导入名单');
+      const newUnits = getUnits().filter(u => !beforeUnitNames.has(u.name));
+      render();
+      toast(`已导入 ${additions.length} 名运动员、当前共 ${getAthletes().length} 人、${getGroups().length} 个组别${newUnits.length ? `，新增 ${newUnits.length} 个单位` : ''}${saved?.offline ? '（已存本机，联网后自动同步）' : ''}`);
+    });
   }
 
   /** 导出登记表：按左侧当前选择（全部 / 某组别 / 某单位）生成每单位一份报名表 */
@@ -1153,34 +1236,31 @@
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const rows = readSheetRows(file, reader.result);
-        const relayRows = readNamedSheetRows(reader.result, '接力与集体');
-        const beforeUnitNames = new Set(getUnits().map(u => u.name));
-        const report = parseRegistrationSheet(rows, { relayRows });
-        if (report.errors.length) { window.alert(`登记表导入失败：\n${report.errors.slice(0, 5).join('\n')}`); return; }
-        persist({
-          groups: report.groups,
-          units: report.units,
-          athletes: report.athletes,
-          registrations: report.registrations,
-        });
-        const newUnits = getUnits().filter(u => !beforeUnitNames.has(u.name));
-        render();
-        toast(`登记表导入完成：${report.athletes.length} 名运动员、${report.registrations.length} 条报名${newUnits.length ? `，自动新增 ${newUnits.length} 个单位` : ''}`);
-        if (report.issues.length) {
-          window.alert(`部分报名因超限/重复被拦截：\n${report.issues.slice(0, 8).join('\n')}`);
-          console.warn('[报名导入] 校验提醒：', report.issues.slice(0, 10));
-        }
-      } catch (error) {
-        window.alert(`登记表导入失败：${error.message}`);
+    withImportGuard('导入登记表', async () => {
+      const buffer = await readFileBuffer(file);
+      toast('正在校验登记表…', 'info');
+      const rows = readSheetRows(file, buffer);
+      const relayRows = readNamedSheetRows(buffer, '接力与集体');
+      const beforeUnitNames = new Set(getUnits().map(u => u.name));
+      const report = parseRegistrationSheet(rows, { relayRows });
+      if (report.errors.length) {
+        throw new Error(report.errors.slice(0, 5).join('；'));
       }
-    };
-    const isExcel = typeof XLSX !== 'undefined' && /\.(xlsx|xls)$/i.test(file.name);
-    if (isExcel) reader.readAsArrayBuffer(file);
-    else reader.readAsText(file);
+      toast('正在写入当前赛事并等待云端版本仲裁…', 'info');
+      const saved = await persistImportPatch({
+        groups: report.groups,
+        units: report.units,
+        athletes: report.athletes,
+        registrations: report.registrations,
+      }, '导入登记表');
+      const newUnits = getUnits().filter(u => !beforeUnitNames.has(u.name));
+      render();
+      toast(`登记表导入完成：${report.athletes.length} 名运动员、${report.registrations.length} 条报名、${getGroups().length} 个组别${newUnits.length ? `，新增 ${newUnits.length} 个单位` : ''}${saved?.offline ? '（已存本机，联网后自动同步）' : ''}`);
+      if (report.issues.length) {
+        toast(`部分报名因超限/重复被拦截（共 ${report.issues.length} 条，详情见控制台）`, 'error');
+        console.warn('[报名导入] 校验提醒：', report.issues.slice(0, 10));
+      }
+    });
   }
 
   /** 班级编号解析：6 位编号 202601 → 一年级1班；非编号原样返回 */

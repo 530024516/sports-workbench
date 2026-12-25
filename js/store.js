@@ -194,6 +194,11 @@ const PENDING_FRESH_MS = 30000;
 const UNCONFIRMED_TTL_MS = 5 * 60 * 1000;
 // 重要表单（报名保存等）的写入：云端确认前的重试次数
 const CRITICAL_WRITE_ATTEMPTS = 2;
+// 跨页面同步总线：BroadcastChannel 只传「哪个键变了 + 新 rev + 全局唯一写 id」，
+// 绝不把完整业务数据当权威在页面间传递；storage 事件作为兜底通道。
+const SYNC_CHANNEL_NAME = 'pe_workbench_sync_v1';
+const SYNC_SEEN_LIMIT = 500;
+const SYNC_HANDSHAKE_MS = 120;
 
 /**
  * ⛔ 同一个键连续写云端失败多少次就熔断（停止重试）。
@@ -472,6 +477,13 @@ const Store = {
    */
   _viewPins: new Map(),
   _viewPinEpoch: 0,
+  /** 跨页面同步总线状态（Lamport 时钟 + 写 id 去重） */
+  _syncChannel: null,
+  _syncClock: 0,
+  _syncBusId: `bus_${Math.random().toString(36).slice(2, 10)}`,
+  _seenSyncIds: new Set(),
+  _appliedBusRev: new Map(),
+  _bootHandshakeDone: false,
 
   async start() {
     console.log(`[Store] 载入 store.js ${STORE_BUILD}`);
@@ -526,10 +538,15 @@ const Store = {
       this._finishStart();
       return this.mode;
     }
+    /* 📡 启动顺序铁律：同步总线建立 + 首次版本比对完成之前，
+       既不自动写回旧缓存、也不拉取云端，更不放行模块渲染（_finishStart）。
+       比对只交换 key + rev，绝不把整包数据当权威在页面间传递；
+       全程不弹全屏遮罩，页面框架仍立即可见。 */
+    await this._handshakeSyncBus();
     /* 📈 全局加载体验：主工作台所有页面先用本地缓存 / 局部空状态立即渲染，
        云端 GET 一律后台静默拉取，绝不再弹全屏「正在从云端同步数据…」遮罩、
        绝不阻塞切页与输入。空本地快照的反推保护由 BOOT_GUARDED_KEYS + _cloudReady
-       闸门独立负责（_persistSafely / _persist），与何时 _finishStart() 无关。 */
+       闸门独立负责（_persistSafely / _persist）。 */
     const bootBackgroundSync = () => {
       this._showLoading();
       this._syncPromise = Promise.resolve(this.sync({ attempts: 1 }))
@@ -873,6 +890,14 @@ const Store = {
     if (lm.rev === 0 && cm.rev === 0 && lm.updatedMs && cm.updatedMs) {
       if (lm.updatedMs > cm.updatedMs) return 'local';
       if (cm.updatedMs > lm.updatedMs) return 'cloud';
+    }
+    /* 🛡️ 云端空数据不得覆盖本地较新数据：
+       本地刚导入/保存（rev 更高，或本会话有真实写入凭据）而云端当前赛事为空 →
+       采用本地并允许反推云端；只有用户明确清空 / 云端墓碑时才接受云端空。
+       注意：没有本地写入凭据的旧缓存（rev=0）仍按云端优先，绝不自动反推。 */
+    if (cloudEmpty && !localEmpty && !clearIntent && !cm.clearedAt
+      && (lm.rev > cm.rev || (this._localWrites.has(key) && lm.rev >= cm.rev))) {
+      return 'local';
     }
     // 相同 / 未知 → 云端优先；云端为空、本地有内容时不自动推（交给用户手动「上传本地」）
     return 'cloud';
@@ -2503,20 +2528,20 @@ const Store = {
   },
 
   /**
-   * 跨 iframe / 跨标签页同步：同源的其它文档改了 localStorage，本页立刻收到 storage 事件。
-   * 没有这条通道时，报名页保存完切到赛程页（iframe 已加载过）看到的还是旧缓存。
+   * 跨标签页 / iframe 同步总线：BroadcastChannel 主通道 + storage 兜底。
+   * 原则：标签之间只广播「哪个键变了、新版本是多少、全局唯一写 id」，
+   * 完整数据一律由接收方从共享 localStorage 按版本仲裁读取，绝不当消息权威传递。
    */
   _bindCrossDocumentSync() {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     if (this._crossBound) return;
     this._crossBound = true;
+    this._initSyncBus();
     window.addEventListener('storage', event => {
       const key = event.key;
       if (!key || !STORE_KEYS.includes(key)) return;
       /* ✅ 明确的清空指令优先于一切本地保护：
            用户亲手确认过的清空必须生效 —— 哪怕本页还握着一把"云端未确认"的锁。
-           （以前这条检查排在 pendingWrites 后面：本页握着锁时它会直接 return，
-             于是本页把清空前的旧数据当成"本地刚写的"补推回云端 → 数据原地复活。）
            信号里带 keys 清单就照单全收，老版本信号没有清单时退回"清空触发事件的那个键"。 */
       const purgedKeys = this._consumeForeignPurge(key);
       if (purgedKeys && purgedKeys.length) {
@@ -2532,16 +2557,6 @@ const Store = {
         this._dispatchSync(purgedKeys, { reason: 'purgeKeys', crossDocument: true });
         return;
       }
-      /* 🔒 用户刚主动载入的资源是最高优先级：其它 iframe / 标签页的旧缓存一律不接收，
-         也不派发 store:sync 让页面拿旧数据重绘。 */
-      if (this.isViewPinned(key)) {
-        console.log(`[Store] 🔒 ${key} 处于视图优先级锁保护中，忽略其它页面传来的旧数据`);
-        return;
-      }
-      // 版本表始终对齐（哪怕本页握着未确认锁，rev 也不能停在旧版本导致撞号回写）
-      this._syncMetaFromStorage();
-      // 本页这份键还有「云端未确认」的写入 → 保留本地，绝不让别人（或云端旧值）覆盖
-      if (this._pendingWrites.has(key)) return;
       let next = null;
       try {
         next = event.newValue === null || event.newValue === undefined ? null : JSON.parse(event.newValue);
@@ -2549,50 +2564,173 @@ const Store = {
         console.warn(`[Store] 解析跨页面数据失败：${key}`, error);
         return;
       }
-      const current = this.cache.get(key);
-      /* ⛔ 反向清空防线：别的文档把这个键删了 / 写成空（很可能是它那边还在初始化、
-         时序上先读到了空值），而本页有数据 —— 绝不接受，否则等于让它把主数据清空。 */
-      if (this._isEmptyValue(next) && !this._isEmptyValue(current)) {
-        console.warn(`[Store] ⛔ 忽略其它页面对 ${key} 的清空（本页有数据，${this._countOf(current)} 条）`);
-        return;
+      // 同一变更已经由 BroadcastChannel 应用过 → storage 兜底不再重复渲染
+      const applied = this._appliedBusRev.get(key);
+      if (applied && Date.now() - applied.at < 2000) {
+        const peerRev = this._metaOf(key, next).rev;
+        if (peerRev > 0 && applied.rev >= peerRev) return;
       }
-      // 报名数据被写成"空"而本页有数据：同样拒绝（只认整体为空的情况，上面已覆盖；这里再兜一层字段级）
-      if (this._isMeetKey(key) && this._isPlainObject(next) && this._isPlainObject(current)
-        && MEET_CRITICAL_FIELDS.some(field => {
-          const beforeCount = Array.isArray(current[field]) ? current[field].length : 0;
-          const afterCount = Array.isArray(next[field]) ? next[field].length : 0;
-          return beforeCount > 0 && afterCount === 0;
-        })) {
-        console.warn(`[Store] ⛔ 忽略其它页面对 ${key} 报名数据的清空（本地 ${this._countOf(current)} 条）`);
-        return;
-      }
-      /* ⛔ 兄弟页面用的是"空状态"、本页也恰好是空的 → 绝不接受这个空值：
-         先问备份要数据（多半是它在初始化时把空值写回了共享的 localStorage），
-         备份也没有才认这份空。（用户亲手清空时备份已一并删除，不会误复活。） */
-      if (this._isMeetKey(key) && this._countOf(next) === 0 && this._countOf(current) === 0) {
-        if (this._healMeetDataFromBackup(key, '兄弟页面传来空数据')) {
-          console.warn(`[Store] ⛔ 兄弟页面把 ${key} 清空了，已从备份恢复 `
-            + `${this._countOf(this.cache.get(key))} 条，忽略这次空值`);
-          this._dispatchSync([key], { restored: true, reason: 'crossDocumentEmpty' });
-          return;
-        }
-      }
-      if (JSON.stringify(current === undefined ? null : current) === JSON.stringify(next)) return;
-      /* 🛡️ 多标签页防旧快照覆盖新组别：写盘者版本不高于本页、且丢了本页已有的
-         组别/单位/项目时，这是旧页面回写的过期快照，绝不接受它覆盖缓存。 */
-      const localRevBefore = this._metaOf(key, current).rev;
-      this._syncMetaFromStorage();
-      const peerRev = this._metaOf(key, next).rev;
-      if (this._isMeetKey(key) && this._isPlainObject(current)
-        && peerRev <= localRevBefore && this._meetMissingSettings(next, current)) {
-        console.warn(`[Store] ⛔ 忽略其它页面用旧快照覆盖 ${key}`
-          + `（peer rev=${peerRev} <= 本地 rev=${localRevBefore}，缺少已有组别/单位/项目）`);
-        return;
-      }
-      this.cache.set(key, next);
-      console.log(`[Store] 🔄 检测到其它页面更新了 ${key}，已同步到本页缓存`);
-      this._dispatchSync([key], { crossDocument: true });
+      this._applyPeerValue(key, next, { via: 'storage' });
     });
+  },
+
+  /** 建立 BroadcastChannel 主通道（不支持时静默退回 storage 兜底） */
+  _initSyncBus() {
+    if (typeof BroadcastChannel !== 'function' || this._syncChannel) return false;
+    try {
+      this._syncChannel = new BroadcastChannel(SYNC_CHANNEL_NAME);
+      this._syncChannel.onmessage = event => this._onBusMessage(event?.data);
+      return true;
+    } catch (error) {
+      console.warn('[Store] BroadcastChannel 不可用，跨页同步退回 storage 事件：', error?.message || error);
+      this._syncChannel = null;
+      return false;
+    }
+  },
+
+  /** 有界 seen 集合：按全局唯一写 id 去重，杜绝消息回环与重复渲染 */
+  _rememberSyncId(id) {
+    this._seenSyncIds.add(id);
+    if (this._seenSyncIds.size > SYNC_SEEN_LIMIT) {
+      const excess = this._seenSyncIds.size - SYNC_SEEN_LIMIT;
+      const iter = this._seenSyncIds.values();
+      for (let i = 0; i < excess; i += 1) this._seenSyncIds.delete(iter.next().value);
+    }
+  },
+
+  /** 发一条仅含元数据的总线消息（绝不携带业务数据） */
+  _busPost(extra = {}) {
+    if (!this._syncChannel) return null;
+    this._syncClock += 1;
+    const msg = {
+      id: `${this._syncBusId}_${this._syncClock}_${Math.random().toString(36).slice(2, 8)}`,
+      type: 'change', key: '', rev: 0,
+      clock: this._syncClock, at: Date.now(),
+      deviceId: this.deviceId(),
+      ...extra,
+    };
+    this._rememberSyncId(msg.id);
+    try { this._syncChannel.postMessage(msg); }
+    catch (error) { console.warn('[Store] 同步总线发送失败，storage 兜底：', error?.message || error); }
+    return msg;
+  },
+
+  /** 本地真实写入确认后广播「键 + 新 rev」，供其它页面触发按版本仲裁的局部更新 */
+  _broadcastSyncMeta(key, meta) {
+    const rev = Number(meta?.rev) || 0;
+    if (!rev || !this._syncChannel) return;
+    this._busPost({ type: 'change', key, rev });
+  },
+
+  /** 启动握手：广播已知版本表并等待 120ms 比对，期间不写回、不拉云端、不放行渲染 */
+  async _handshakeSyncBus() {
+    this._bootHandshakeDone = false;
+    this._syncMetaFromStorage();
+    const myRevs = {};
+    STORE_KEYS.forEach(key => {
+      const rev = Number(this._meta[key]?.rev) || 0;
+      if (rev > 0) myRevs[key] = rev;
+      if (rev > this._syncClock) this._syncClock = rev;
+    });
+    this._busPost({ type: 'hello', revs: myRevs });
+    if (!this._syncChannel) { this._bootHandshakeDone = true; return; }
+    await this._delay(SYNC_HANDSHAKE_MS);
+    this._syncMetaFromStorage();
+    this._bootHandshakeDone = true;
+  },
+
+  /** 接收总线消息：去重 + Lamport 时钟 + 仅按元数据触发共享存储的版本比对 */
+  _onBusMessage(msg) {
+    if (!msg || typeof msg !== 'object' || !msg.id) return;
+    if (msg.deviceId && msg.deviceId === this.deviceId()) return;
+    if (this._seenSyncIds.has(msg.id)) return;
+    this._rememberSyncId(msg.id);
+    this._syncClock = Math.max(this._syncClock, Number(msg.clock) || 0) + 1;
+
+    if (msg.type === 'hello') {
+      // 只回传本页 rev 更高的键（仅版本号，不含数据）
+      const revs = {};
+      STORE_KEYS.forEach(key => {
+        const mine = Number(this._meta[key]?.rev) || 0;
+        if (mine > (Number(msg.revs?.[key]) || 0)) revs[key] = mine;
+      });
+      if (Object.keys(revs).length) this._busPost({ type: 'version', revs, replyTo: msg.id });
+      else this._syncMetaFromStorage();
+      return;
+    }
+    if (msg.type === 'version') {
+      this._syncMetaFromStorage();
+      Object.entries(msg.revs || {}).forEach(([key, rev]) => {
+        if (!STORE_KEYS.includes(key)) return;
+        if ((Number(rev) || 0) <= (Number(this._meta[key]?.rev) || 0)) return;
+        const latest = this._readLocalValue(key);
+        if (latest !== null && latest !== undefined) {
+          this._applyPeerValue(key, latest, { via: 'broadcast', writeId: msg.id });
+        }
+      });
+      return;
+    }
+    const key = msg.key;
+    if (msg.type !== 'change' || !STORE_KEYS.includes(key)) return;
+    this._syncMetaFromStorage();
+    const localRev = this._metaOf(key, this.cache.get(key)).rev;
+    if ((Number(msg.rev) || 0) <= localRev) return;   // 已收到同版本或更高版本，直接忽略
+    const latest = this._readLocalValue(key);
+    if (latest !== null && latest !== undefined) {
+      this._applyPeerValue(key, latest, { via: 'broadcast', writeId: msg.id, rev: Number(msg.rev) || 0 });
+    }
+  },
+
+  /** 跨页面/incoming 统一版本比对与应用：storage 兜底与总线共用同一套防覆盖规则 */
+  _applyPeerValue(key, next, extra = {}) {
+    /* 🔒 用户刚主动载入的资源是最高优先级：其它 iframe / 标签页的旧缓存一律不接收 */
+    if (this.isViewPinned(key)) {
+      console.log(`[Store] 🔒 ${key} 处于视图优先级锁保护中，忽略其它页面传来的旧数据`);
+      return false;
+    }
+    this._syncMetaFromStorage();
+    // 本页这份键还有「云端未确认」的写入 → 保留本地，绝不让别人（或云端旧值）覆盖
+    if (this._pendingWrites.has(key)) return false;
+    const current = this.cache.get(key);
+    /* ⛔ 反向清空防线：别的文档把这个键删了 / 写成空（很可能是它那边还在初始化、
+       时序上先读到了空值），而本页有数据 —— 绝不接受，否则等于让它把主数据清空。 */
+    if (this._isEmptyValue(next) && !this._isEmptyValue(current)) {
+      console.warn(`[Store] ⛔ 忽略其它页面对 ${key} 的清空（本页有数据，${this._countOf(current)} 条）`);
+      return false;
+    }
+    if (this._isMeetKey(key) && this._isPlainObject(next) && this._isPlainObject(current)
+      && MEET_CRITICAL_FIELDS.some(field => {
+        const beforeCount = Array.isArray(current[field]) ? current[field].length : 0;
+        const afterCount = Array.isArray(next[field]) ? next[field].length : 0;
+        return beforeCount > 0 && afterCount === 0;
+      })) {
+      console.warn(`[Store] ⛔ 忽略其它页面对 ${key} 报名数据的清空（本地 ${this._countOf(current)} 条）`);
+      return false;
+    }
+    if (this._isMeetKey(key) && this._countOf(next) === 0 && this._countOf(current) === 0) {
+      if (this._healMeetDataFromBackup(key, '兄弟页面传来空数据')) {
+        console.warn(`[Store] ⛔ 兄弟页面把 ${key} 清空了，已从备份恢复 `
+          + `${this._countOf(this.cache.get(key))} 条，忽略这次空值`);
+        this._dispatchSync([key], { restored: true, reason: 'crossDocumentEmpty' });
+        return false;
+      }
+    }
+    if (JSON.stringify(current === undefined ? null : current) === JSON.stringify(next)) return false;
+    /* 🛡️ 多标签页防旧快照覆盖新组别：写盘者版本不高于本页、且丢了本页已有的
+       组别/单位/项目时，这是旧页面回写的过期快照，绝不接受它覆盖缓存。 */
+    const localRevBefore = this._metaOf(key, current).rev;
+    const peerRev = this._metaOf(key, next).rev;
+    if (this._isMeetKey(key) && this._isPlainObject(current)
+      && peerRev <= localRevBefore && this._meetMissingSettings(next, current)) {
+      console.warn(`[Store] ⛔ 忽略其它页面用旧快照覆盖 ${key}`
+        + `（peer rev=${peerRev} <= 本地 rev=${localRevBefore}，缺少已有组别/单位/项目）`);
+      return false;
+    }
+    this.cache.set(key, next);
+    this._appliedBusRev.set(key, { rev: peerRev, at: Date.now() });
+    console.log(`[Store] 🔄 同步其它页面的 ${key}（rev=${peerRev}，via=${extra.via || 'storage'}）`);
+    this._dispatchSync([key], { crossDocument: true, ...extra });
+    return true;
   },
 
   /** 盘上的「一键清空」指令：{ epoch, at, keys }（早期版本可能只存了纯数字，一并兼容） */
@@ -2864,6 +3002,8 @@ const Store = {
     try {
       localStorage.setItem(key, JSON.stringify(merged));
       this._clearMirrorFailure(key);
+      // 📡 只广播「键 + 新 rev」，其它页面据此从共享 localStorage 按版本仲裁读取
+      if (this._localWrites.has(key)) this._broadcastSyncMeta(key, this._meta[key]);
     } catch (error) {
       this._reportMirrorFailure(key, error);
     }
@@ -3530,6 +3670,11 @@ const Store = {
   },
 
   async _persistSafely(key, value, options = {}) {
+    /* 📡 首次版本比对未完成前，一个自动 POST 都不发（禁止本地旧缓存整包覆盖云端） */
+    if (!this._bootHandshakeDone) {
+      console.log(`[Store] 📡 ${key} 等待首次跨页版本比对完成，暂缓自动推送`);
+      return;
+    }
     /* ⛔ 游客模式：不推云端（连请求都不发） */
     if (!this._canWriteCloud()) {
       console.warn(`[Store] ⛔ ${key} 未推送云端：当前是游客模式（只读）`);
@@ -4031,6 +4176,7 @@ const Store = {
       this._meta[key] = next;
       this._cloudMeta[key] = next;
       this._saveMeta();
+      this._broadcastSyncMeta(key, next);
     }
     if (key === KB_INTEGRITY_KEY) this._lastCloudKB = value;
     return true;
@@ -4061,6 +4207,7 @@ const Store = {
     }
     /* 清空 / 删除同样需要版本递增 + clearedAt 墓碑，不能被旧缓存反向覆盖（需求 3.4） */
     const meta = this._bumpMeta(key, { clear: true, clearedAt: Date.now() });
+    this._broadcastSyncMeta(key, meta);
     await this._fetchJSON('/api/data', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -58,8 +58,12 @@ async function setupPage(browser, { delayGET = 2500, failGET = false } = {}) {
   return page;
 }
 
-/** 断言页面没有被全屏遮罩挡住、且已经渲染出本体内容 */
+/** 断言页面没有被全屏遮罩挡住、且完成首次同步总线版本比对后立刻渲染出本体内容 */
 async function assertImmediateRender(page, label) {
+  const started = Date.now();
+  await page.waitForFunction(() => typeof Store !== 'undefined' && Store.isReady === true,
+    { timeout: 1500 });
+  const elapsed = Date.now() - started;
   const snapshot = await page.evaluate(() => {
     const content = document.getElementById('page-content');
     const overlay = document.getElementById('store-loading');
@@ -74,7 +78,8 @@ async function assertImmediateRender(page, label) {
       bodyText: (document.body.textContent || '').slice(0, 200),
     };
   });
-  assert(snapshot.ready, `${label}：Store 应立刻 ready，不等待云端`);
+  assert(snapshot.ready, `${label}：Store 应在启动版本比对后 ready，不等待云端`);
+  assert(elapsed < 1200, `${label}：首次版本比对不得阻塞页面（耗时 ${elapsed}ms）`);
   assert(!snapshot.hasOverlay, `${label}：不得出现 #store-loading 全屏遮罩`);
   assert(!snapshot.hasSyncText, `${label}：不得出现「正在从云端同步数据」文案`);
   assert(snapshot.hasLayout && snapshot.contentLen > 0,
