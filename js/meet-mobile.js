@@ -11,7 +11,7 @@
   const KEY = 'pe_sports_meet_v1';
   const state = {
     params: {}, meet: null, token: null, unitId: '', scopeEvent: null,
-    cloudMode: false, showAll: false, loaded: false,
+    cloudMode: false, showAll: false, loaded: false, cloudLoaded: false,
     existingAthleteId: '', selected: new Set(),
     registeredEventIds: new Set(), submitted: null,
   };
@@ -46,13 +46,15 @@
     if (el) { el.textContent = ''; el.hidden = true; }
   }
 
-  function renderErrorScreen(title, detail) {
+  function renderErrorScreen(title, detail, retry = false) {
     state.loaded = false;
     $('mmApp').innerHTML = `
       <div class="mm-error-screen">
         <h1>${escapeHTML(title)}</h1>
         <p>${escapeHTML(detail)}</p>
+        ${retry ? '<button class="mm-btn mm-btn-primary mm-retry-btn" type="button" id="mmRetryBtn">重试</button>' : ''}
       </div>`;
+    $('mmRetryBtn')?.addEventListener('click', () => boot());
   }
 
   function currentMeetFromStore() {
@@ -83,32 +85,30 @@
   function loadMeet(force = false) {
     const params = new URLSearchParams(global.location?.search || '');
     state.params = {
-      meet: (params.get('meet') || '').trim(),
-      unit: (params.get('unit') || '').trim(),
-      event: (params.get('event') || '').trim(),
-      token: (params.get('token') || '').trim(),
+      meet: R().decodeQrToken(params.get('meet')),
+      unit: R().decodeQrToken(params.get('unit')),
+      event: R().decodeQrToken(params.get('event')),
+      token: R().decodeQrToken(params.get('token')),
     };
     if (!state.params.meet) return renderErrorScreen('二维码无效', '缺少赛事信息，请向管理员重新获取二维码');
-    const cloudPending = Store.cloudState !== 'on' && Store.mode !== 'local';
+    // 只有云端 pe_sports_meet_v1 已确认加载，才允许校验 token；否则一律是网络/加载问题
+    if (!state.cloudLoaded) {
+      return renderErrorScreen('网络异常，数据加载失败', '暂时无法连接云端获取报名数据，请检查网络后重试', true);
+    }
     const meet = currentMeetFromStore();
     if (!meet) {
-      if (cloudPending) return;   // 等云端首轮同步后再判断，避免误报
       return renderErrorScreen('未找到该赛事', '二维码与当前系统赛事不匹配，请重新扫码或联系管理员');
     }
     state.meet = meet;
     state.cloudMode = Store.mode === 'supabase' || Store.cloudState === 'on';
 
     if (!R().isQrEnabled(meet)) {
-      if (cloudPending) return;
       return renderErrorScreen('报名已截止', '管理员已关闭本届运动会扫码报名，如需报名请联系管理员');
     }
     const check = R().findQrToken(meet, state.params.token, state.params.meet, {
       unitId: state.params.unit, eventId: state.params.event,
     });
-    if (!check.ok) {
-      if (cloudPending) return;
-      return tokenErrorScreen(check);
-    }
+    if (!check.ok) return tokenErrorScreen(check);
     // 已渲染表单时，同步回调只做截止/失效校验，不重绘（避免清空正在填写的内容）
     if (state.loaded && force !== true && !state.submitted) {
       state.token = check.token;
@@ -485,8 +485,65 @@
     });
   }
 
-  global.MeetMobile = { loadMeet, submit, state, renderForm, renderEvents, payloadFromForm };
-  // onReady 在首轮就绪与每次 store:sync 时触发：
-  // 冷启动时先用本地缓存判定，云端回包后再复核 token / 截止开关，避免误报「已失效」。
-  Store.onReady(loadMeet);
+  /** 微信内置浏览器提示：点击右上角在浏览器中打开，不影响正常浏览器 */
+  function wechatNotice() {
+    const ua = String(global.navigator?.userAgent || '');
+    if (!/MicroMessenger/i.test(ua)) return;
+    const bar = document.createElement('div');
+    bar.className = 'mm-wechat-bar';
+    bar.textContent = '请点击右上角「···」在浏览器中打开，以获得更好的报名体验';
+    document.body.insertBefore(bar, document.body.firstChild);
+  }
+
+  /** 轻量骨架屏：绝不弹全屏「正在从云端同步数据…」 */
+  function renderSkeleton() {
+    const app = $('mmApp');
+    if (!app) return;
+    app.innerHTML = `
+      <div class="mm-skeleton" aria-label="正在加载报名信息">
+        <div class="mm-skeleton-bar mm-skeleton-title"></div>
+        <div class="mm-skeleton-card">
+          <div class="mm-skeleton-bar"></div><div class="mm-skeleton-bar short"></div>
+        </div>
+        <div class="mm-skeleton-card">
+          <div class="mm-skeleton-bar"></div><div class="mm-skeleton-bar"></div><div class="mm-skeleton-bar short"></div>
+        </div>
+        <div class="mm-skeleton-tip">正在加载报名信息…</div>
+      </div>`;
+  }
+
+  /** 裸域统一到规范域名并保留 meet/token 等参数，避免扫码后 308 重定向异常 */
+  function canonicalizeLocation() {
+    try {
+      const origin = String(global.location?.origin || '');
+      const canonical = R().canonicalOrigin(origin);
+      if (canonical && canonical !== origin) {
+        const target = canonical + (global.location?.pathname || '/meet-mobile.html') + (global.location?.search || '');
+        global.location.replace(target);
+        return true;
+      }
+    } catch (error) { /* 忽略 */ }
+    return false;
+  }
+
+  async function boot() {
+    if (canonicalizeLocation()) return;
+    wechatNotice();
+    renderSkeleton();
+    state.cloudLoaded = false;
+    state.loaded = false;
+    const result = await Store.bootstrapMeetMobile({ timeout: 18000, retries: 2 });
+    if (!result.ok || !result.cloudLoaded) {
+      return renderErrorScreen('网络异常，数据加载失败', '暂时无法连接云端获取报名数据，请检查网络后重试', true);
+    }
+    state.cloudLoaded = true;
+    loadMeet();
+  }
+
+  global.MeetMobile = { loadMeet, submit, state, renderForm, renderEvents, payloadFromForm, boot };
+  /* 云端数据就绪后，若管理员在别的设备关闭开关或失效 token，store:sync 仅做校验不重绘表单 */
+  Store.onReady(() => {
+    if (state.cloudLoaded && state.loaded && !state.submitted) loadMeet();
+  });
+  boot();
 })(typeof window !== 'undefined' ? window : globalThis);

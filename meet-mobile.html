@@ -5,17 +5,31 @@
   <link rel="apple-touch-icon" href="/favicon.png">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <title>运动会扫码报名</title>
-  <link rel="stylesheet" href="css/meet-mobile.css">
+  <script>window.__MEET_MOBILE__ = true;</script>
+  <link rel="stylesheet" href="css/meet-mobile.css?v=20261225b">
 </head>
 <body>
   <div id="mmApp" class="mm-app">
-    <div class="mm-loading">正在加载报名信息…</div>
+    <div class="mm-skeleton" aria-label="正在加载报名信息">
+      <div class="mm-skeleton-bar mm-skeleton-title"></div>
+      <div class="mm-skeleton-card">
+        <div class="mm-skeleton-bar"></div><div class="mm-skeleton-bar short"></div>
+      </div>
+      <div class="mm-skeleton-card">
+        <div class="mm-skeleton-bar"></div><div class="mm-skeleton-bar"></div>
+        <div class="mm-skeleton-bar short"></div>
+      </div>
+      <div class="mm-skeleton-tip">正在加载报名信息…</div>
+    </div>
   </div>
   <div id="mmToast" class="mm-toast" role="status" aria-live="polite" hidden></div>
-  <script src="js/store.js"></script>
-  <script src="js/meet-model.js"></script>
-  <script src="lib/meet-mobile-rules.js"></script>
-  <script src="js/meet-mobile.js"></script>
+  <script src="js/store.js?v=20261225b"></script>
+  <script src="js/meet-model.js?v=20261225b"></script>
+  <script src="lib/meet-mobile-rules.js?v=20261225b"></script>
+  <script src="js/meet-mobile.js?v=20261225b"></script>
 </body>
 </html>

@@ -130,7 +130,7 @@ async function boot(page, url) {
     `二维码必须是完整绝对 URL：${generated.url}`);
   assert(generated.url.includes('meet=m1') && generated.url.includes('unit=u1') && generated.url.includes('token='), `二维码 URL 异常：${generated.url}`);
   assert(/\s/.test(generated.url) === false, '二维码 URL 不得含空格或换行');
-  assert(generated.httpsSample === `https://yingzblog.eu.org/meet-mobile.html?meet=m1&token=${generated.token}&unit=u1`,
+  assert(generated.httpsSample === `https://www.yingzblog.eu.org/meet-mobile.html?meet=m1&token=${generated.token}&unit=u1`,
     `线上域名二维码链接异常：${generated.httpsSample}`);
   assert(generated.notice.includes('localhost') && generated.notice.includes('线上域名'), `本地环境应有明确提示：${generated.notice}`);
   assert(generated.png.startsWith('data:image/png'), '二维码 PNG 应在本地生成');

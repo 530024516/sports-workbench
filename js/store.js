@@ -523,6 +523,13 @@ const Store = {
       console.log('[Store] 🛡️ 本地关键数据为空，先等待云端 GET 完成再决定渲染/推送'
         + '（避免空数据反推覆盖云端）：' + BOOT_GUARDED_KEYS.join('、'));
     }
+    /* 📱 移动端扫码报名页：不显示全屏 loading、不自动发冷启动单发 GET。
+       由 meet-mobile.js 主动调用 bootstrapMeetMobile()（带 1s/2s 重试、18s 超时），
+       严格区分「网络失败」与「token 失效」，绝不用空本地缓存误判二维码过期。 */
+    if (typeof window !== 'undefined' && window.__MEET_MOBILE__) {
+      this._finishStart();
+      return this.mode;
+    }
     try {
       if ((hasCache || restored) && !hasEmptyGuardedKey) {
         // ① 有缓存且关键键都有内容：先让页面用本地数据立即渲染
@@ -1391,6 +1398,57 @@ const Store = {
     } finally {
       this.syncing = false;
     }
+  },
+
+  /**
+   * 📱 移动端扫码报名专用启动拉数：
+   * 静默 GET /api/data（18s 超时），失败自动重试 1~2 次（间隔 1s / 2s）。
+   * 只有云端成功返回且 pe_sports_meet_v1 确实读到，才回报 cloudLoaded:true；
+   * 网络失败 / 超时 / 云端未就绪一律回报 networkError:true，绝不误判为「二维码失效」。
+   */
+  async bootstrapMeetMobile({ timeout = 18000, retries = 2 } = {}) {
+    const delays = [1000, 2000];
+    let lastError = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const payload = await this._fetchJSON('/api/data', { headers: { Accept: 'application/json' } }, timeout);
+        if (!payload || payload.mode !== 'supabase' || !payload.data) {
+          throw new Error('云端数据未就绪');
+        }
+        const failedKeys = Array.isArray(payload.errors)
+          ? payload.errors.map(item => item?.key).filter(Boolean) : [];
+        if (failedKeys.includes('pe_sports_meet_v1')) {
+          throw new Error('云端运动会数据读取失败');
+        }
+        this.lastPayload = payload;
+        this.schema = payload.keys || null;
+        this.cloudState = 'on';
+        this.mode = 'supabase';
+        this._reconnectAttempts = 0;
+        this._applyCloudMeta(payload);
+        this._cloudReady = true;
+        const changed = this._applyCloud(payload.data, {
+          failedKeys,
+          partial: payload.partial === true,
+          payload,
+          force: true,   // 扫码页只读为主，本地旧缓存绝不能盖掉云端 token/截止开关
+        });
+        this._mirrorLocal(changed);
+        this.lastSyncAt = Date.now();
+        this._finishStart();
+        this._dispatchSync(changed, { forced: true });
+        return { ok: true, cloudLoaded: true, changed };
+      } catch (error) {
+        lastError = error;
+        if (attempt < retries) {
+          console.warn(`[Store] 📱 移动端第 ${attempt + 1}/${retries + 1} 次云端拉取失败（${error?.message || error}），${delays[attempt]}ms 后重试…`);
+          await this._delay(delays[attempt]);
+        }
+      }
+    }
+    this.lastError = lastError;
+    this._finishStart();
+    return { ok: false, networkError: true, reason: lastError?.message || '网络异常' };
   },
 
   /**
@@ -4984,6 +5042,8 @@ const Store = {
 
   /** 冷启动加载动画 */
   _showLoading() {
+    // 移动端扫码页用轻量骨架屏，绝不弹全屏「正在从云端同步数据…」
+    if (typeof window !== 'undefined' && window.__MEET_MOBILE__) return;
     if (typeof document === 'undefined' || !document.body || this._loadingNode) return;
     const node = document.createElement('div');
     node.id = 'store-loading';

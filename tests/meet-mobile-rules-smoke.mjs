@@ -104,11 +104,28 @@ await test('⑤ 按项目二维码仅允许本项目，按单位二维码自动�
   const bad = rules.validateSubmission(m, payload({ token: 'b'.repeat(32), eventNames: ['跳远'] }));
   assert.equal(bad.code, 'EVENT_MISMATCH');
   const httpsUrl = rules.buildMobileUrl('m1', token, { unitId: 'u1' }, 'https://yingzblog.eu.org');
-  assert.equal(httpsUrl, `https://yingzblog.eu.org/meet-mobile.html?meet=m1&token=${encodeURIComponent(token)}&unit=u1`);
-  assert.equal(rules.buildQrUrl('m1', token, { unitId: 'u1' }, 'https://yingzblog.eu.org'), httpsUrl);
+  assert.equal(httpsUrl, `https://www.yingzblog.eu.org/meet-mobile.html?meet=m1&token=${encodeURIComponent(token)}&unit=u1`);
+  assert.equal(rules.buildQrUrl('m1', token, { unitId: 'u1' }, 'https://www.yingzblog.eu.org'), httpsUrl);
   const full = rules.buildMobileUrl('m1 1', 'tok&en', { unitId: 'u/1', eventId: 'e#1' }, 'https://yingzblog.eu.org/');
-  assert.equal(full, 'https://yingzblog.eu.org/meet-mobile.html?meet=m1%201&token=tok%26en&unit=u%2F1&event=e%231');
+  assert.equal(full, 'https://www.yingzblog.eu.org/meet-mobile.html?meet=m1%201&token=tok%26en&unit=u%2F1&event=e%231');
   assert.equal(/\s/.test(full), false, 'URL 不得含空格或换行');
+});
+
+await test('⑦ token 解码/trim 与 qrTokens 数组/对象/字符串兼容、截止与赛事缺失文案', () => {
+  const m = meet();
+  assert.equal(rules.findQrToken(m, `%20${token}%20`, 'm1').ok, true, '解码并 trim 后应匹配');
+  const objMeet = { ...m, qrTokens: { [token]: { kind: 'unit', unitId: 'u1', active: true } } };
+  assert.equal(rules.findQrToken(objMeet, token, 'm1').ok, true, '对象结构应兼容');
+  const strMeet = { ...m, qrTokens: JSON.stringify([{ token, kind: 'unit', unitId: 'u1', active: true }]) };
+  assert.equal(rules.findQrToken(strMeet, token, 'm1').ok, true, 'JSON 字符串结构应兼容');
+  const singleMeet = { ...m, qrTokens: token };
+  assert.equal(rules.findQrToken(singleMeet, token, 'm1').ok, true, '单个 token 字符串应兼容');
+  const closed = rules.findQrToken({ ...m, qrRegistrationEnabled: false }, token, 'm1');
+  assert.equal(closed.code, 'CLOSED');
+  assert.ok(closed.error.includes('报名已截止'));
+  const missing = rules.findQrToken(null, token, 'm1');
+  assert.equal(missing.code, 'MEET_NOT_FOUND');
+  assert.ok(missing.error.includes('未找到当前赛事'));
 });
 
 await test('⑥ 后端 /api/meet-mobile/submit：token 有效时权威写入并递增 rev，旧缓存不覆盖', async () => {
