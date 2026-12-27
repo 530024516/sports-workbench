@@ -4734,3 +4734,7 @@
   .qr-modal-head, .qr-modal-body { padding-left: 14px; padding-right: 14px; }
   .qr-modal-tabs, .qr-modal-switch, .qr-origin-notice { margin-left: 14px; margin-right: 14px; padding-left: 0; padding-right: 0; }
 }
+.reg-team-panel { margin-top: 18px; border-top: 1px solid #e5e7eb; padding-top: 14px; }
+.reg-team-header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.reg-team-header h3 { margin: 0; font-size: 15px; font-weight: 700; color: #1f2937; }
+.reg-team-table td { font-size: 13px; }

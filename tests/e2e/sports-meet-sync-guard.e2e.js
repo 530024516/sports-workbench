@@ -115,12 +115,12 @@ async function boot(page, localStorageSeed) {
   let modalCheck = await pageA.evaluate(() => ({
     hasMale: Boolean(document.querySelector('#regAthleteEventsBox input[value="100米"]')),
     noFemale: !document.querySelector('#regAthleteEventsBox input[value="200米"]'),
-    teamEnabled: document.querySelector('#regAthleteEventsBox input[value="4×100米接力"]')?.disabled !== true,
+    teamDisabled: document.querySelector('#regAthleteEventsBox input[value="4×100米接力"]')?.disabled === true,
     checked100: document.querySelector('#regAthleteEventsBox input[value="100米"]')?.checked === true,
     limitText: document.getElementById('regAthleteEventCounter')?.textContent || '',
   }));
-  assert(modalCheck.hasMale && modalCheck.noFemale && modalCheck.teamEnabled && modalCheck.checked100,
-    `报名弹窗项目来源/性别过滤/团队可勾选/回填异常：${JSON.stringify(modalCheck)}`);
+  assert(modalCheck.hasMale && modalCheck.noFemale && modalCheck.teamDisabled && modalCheck.checked100,
+    `报名弹窗项目来源/性别过滤/团队禁用/回填异常：${JSON.stringify(modalCheck)}`);
   assert(modalCheck.limitText.includes('每人限报 2 项'), '应显示限报说明');
   await pageA.evaluate(() => {
     const cb = document.querySelector('#regAthleteEventsBox input[value="跳远"]');

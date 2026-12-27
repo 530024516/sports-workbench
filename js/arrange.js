@@ -214,7 +214,9 @@ function renderArrange() {
     <div class="arrange-stat"><strong>${pending}</strong><span>待日程安排</span></div>
     <div class="arrange-stat"><strong>${planned}</strong><span>已排时间（兼容 / 日程）</span></div>
   `;
-  booksBox.innerHTML = (entries.length || meetData?.registrations?.length)
+  const teamEvents = (Array.isArray(meetData?.events) ? meetData.events : [])
+    .filter(ev => String(ev?.participation || '') === 'team').length;
+  booksBox.innerHTML = (entries.length || meetData?.registrations?.length || teamEvents)
     ? ManualArrange.renderVenueProjectBooks(entries, meetData)
     : '<div class="meet-empty">当前赛事还没有报名数据，请先在【报名管理】导入报名。</div>';
   if (storageError) showArrangeAlert(storageError);

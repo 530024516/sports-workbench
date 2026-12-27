@@ -65,7 +65,10 @@ await test('① 登记表导入：个人项目填 1、接力填单位名，并�
   assert.equal(report.athletes[1].gender, 'female', '性别 2 → 女');
   assert.equal(report.registrations.filter(r => r.eventName === '50米').length, 2);
   assert.equal(report.registrations.filter(r => r.eventName === '跳远').length, 1);
-  assert.equal(report.registrations.filter(r => r.eventName === '4×100米接力' && r.isTeamEvent).length, 2);
+  const teams = report.registrations.filter(r => r.eventName === '4×100米接力' && r.isTeamEvent);
+  assert.equal(teams.length, 1, '接力按单位只保留 1 条团队报名，不展开个人报名');
+  assert.equal(teams[0].teamName, '五年级1班');
+  assert.equal(teams[0].rosterStatus, 'pending');
   assert.equal(Store.read('pe_sports_meet_v1').meets.length, 1);
 });
 

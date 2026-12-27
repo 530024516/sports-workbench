@@ -1221,9 +1221,11 @@ function buildUnitRegistrationWorkbook(options = {}) {
   }];
 
   if (team.length) {
-    /* 接力与集体按【运动员姓名】填写（4×100米接力 → 运动员1..运动员4），
-       不再用「1队/2队/3队」填单位名；标红只在【超过每队人数】时触发，
-       填 2 个名字不会立刻标红。 */
+    /* 团队 / 接力项目按【单位】报名，不按个人展开：
+       第 3 行表头只有「项目」，后续列留空，由用户按每行 1 队填写：
+       • 1 / √ / 是 → 该单位报 1 队，队员待定；
+       • 4 个姓名（如 张三、李四、王五、赵六）→ 建 1 队并绑定这 4 名队员；
+       标红仅在超过每队人数时触发，填 1 或 4 个姓名均不标红。 */
     const teamSizeOf = event => {
       const text = String(event?.name || '');
       const relay = /(\d+)\s*[x×*]\s*\d+\s*(?:米|m)/i.exec(text);
@@ -1233,25 +1235,28 @@ function buildUnitRegistrationWorkbook(options = {}) {
       return 4;
     };
     const teamSize = Math.max(4, ...team.map(teamSizeOf));
+    const teamCols = teamSize;
     const firstRelayRow = 4;
-    const lastRelayRow = 3 + team.length;
     const firstTeamCol = columnName(2);
-    const lastTeamCol = columnName(1 + teamSize);
-    const conditionalFormattings = team.map((_, index) => ({
-      sqref: `${firstTeamCol}${firstRelayRow + index}:${lastTeamCol}${firstRelayRow + index}`,
-      formula: `AND(COUNTA(${firstTeamCol}${firstRelayRow + index}:${lastTeamCol}${firstRelayRow + index})>${teamSize})`,
-    }));
+    const lastTeamCol = columnName(1 + teamCols);
+    const conditionalFormattings = team.map((event, index) => {
+      const row = firstRelayRow + index;
+      return {
+        sqref: `${firstTeamCol}${row}:${lastTeamCol}${row}`,
+        formula: `AND(COUNTA(${firstTeamCol}${row}:${lastTeamCol}${row})>${teamSizeOf(event)})`,
+      };
+    });
     sheets.push({
       name: '接力与集体',
       rows: [
         titleRow, unitRow,
-        ['项目', ...Array.from({ length: teamSize }, (_, i) => `运动员${i + 1}`)],
-        ...team.map(event => [event.name, ...Array(teamSize).fill('')]),
-        [`填写说明：接力 / 集体项目按运动员姓名填写（运动员1~运动员${teamSize}）；`
-          + `每单位每项限报 ${maxTeams} 队，每队限 ${teamSize} 名运动员，超过会自动标红。`],
+        ['项目', ...Array(teamCols).fill('')],
+        ...team.map(event => [event.name, ...Array(teamCols).fill('')]),
+        [`填写说明：接力 / 集体项目每行 1 队；填 1 / √ / 是 表示报名且队员待定；`
+          + `填 ${teamSize} 个姓名（如 张三、李四、王五、赵六）则绑定队员；每单位每项限报 ${maxTeams} 队。`],
       ],
       headerRow: 2,
-      colWidths: [22, ...Array(teamSize).fill(14)],
+      colWidths: [22, ...Array(teamCols).fill(14)],
       freezeRow: 3,
       conditionalFormattings,
     });

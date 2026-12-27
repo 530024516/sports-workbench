@@ -118,6 +118,90 @@
     return String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
   }
 
+  /**
+   * 清理旧脏数据：报名 / 编排 / 成绩里带着项目设置中不存在的旧项目名
+   * （如「女子4×100米接力」，而项目设置只有「4×100米」）时，按当前项目设置重映射；
+   * 编排明细只保留当前项目设置中真实存在的项目，避免脏项目占着页面。
+   */
+  function cleanDirtyEventNames(meet) {
+    const events = Array.isArray(meet.events) ? meet.events : [];
+    if (!events.length) return meet;
+    const byKey = new Map();
+    const eventByKey = new Map();
+    events.forEach(ev => {
+      const name = String(ev?.name || '').trim();
+      if (!name) return;
+      byKey.set(eventKeyOf(name), name);
+      eventByKey.set(eventKeyOf(name), ev);
+      const display = String(ev?.displayName || '').trim();
+      if (display) {
+        byKey.set(eventKeyOf(display), name);
+        eventByKey.set(eventKeyOf(display), ev);
+      }
+    });
+    const remap = name => {
+      const key = eventKeyOf(name);
+      if (!key) return null;
+      if (byKey.has(key)) return byKey.get(key);
+      const noGender = key.replace(/^(男子|女子|混合|男女)/, '');
+      if (byKey.has(noGender)) return byKey.get(noGender);
+      const noRelay = noGender.replace(/(接力|团体|集体)$/, '');
+      return byKey.has(noRelay) ? byKey.get(noRelay) : null;
+    };
+    if (Array.isArray(meet.registrations)) {
+      meet.registrations = meet.registrations.map(reg => {
+        if (!isPlainObject(reg)) return reg;
+        const canonical = remap(reg.eventName || reg.projectName || reg.name);
+        if (!canonical) return reg;
+        return { ...reg, eventName: canonical, projectName: canonical };
+      });
+    }
+    if (Array.isArray(meet.heats)) {
+      meet.heats = meet.heats.map(heat => {
+        const canonical = remap(heat?.eventName);
+        return canonical && canonical !== heat.eventName ? { ...heat, eventName: canonical } : heat;
+      });
+    }
+    if (isPlainObject(meet.schedule) && Array.isArray(meet.schedule.entries)) {
+      const seen = new Set();
+      meet.schedule = {
+        ...meet.schedule,
+        entries: meet.schedule.entries
+          .map(entry => {
+            const canonical = remap(entry?.eventName);
+            if (!canonical) return entry;
+            const target = eventByKey.get(eventKeyOf(canonical));
+            const isTeam = target?.participation === 'team';
+            return {
+              ...entry,
+              eventName: canonical,
+              projectName: canonical,
+              // 团队项目按单位报名，不保留「女子4×100米」这类旧性别前缀
+              ...(isTeam ? { genderGroup: target.gender || 'mixed' } : {}),
+            };
+          })
+          .filter(entry => {
+            const key = eventKeyOf(entry?.eventName);
+            if (!byKey.has(key)) return false;
+            const dup = `${key}|${normalizeGenderGroup(entry?.genderGroup)}|${Number(entry?.grade) || 0}`
+              + `|${String(entry?.teamName || '')}|${Number(entry?.groupNumber) || 0}`;
+            if (seen.has(dup)) return false;
+            seen.add(dup);
+            return true;
+          }),
+      };
+    }
+    if (isPlainObject(meet.results)) {
+      const next = {};
+      Object.entries(meet.results).forEach(([key, value]) => {
+        const canonical = remap(key);
+        next[canonical || key] = value;   // 成绩键可能是「3|male|50米」这类组合键，无匹配时原样保留
+      });
+      meet.results = next;
+    }
+    return meet;
+  }
+
   /** 全站统一报名项目归一：兼容 projectId / projectName / eventName / events 数组 / 字符串 */
   function normalizeRegistrationProject(reg, events = []) {
     const list = Array.isArray(events) ? events : [];
@@ -278,6 +362,7 @@
     meet.updatedAt = String(source.updatedAt || meet.createdAt);
     const events = normalizeEventList(source);
     meet.events = events || [];
+    cleanDirtyEventNames(meet);
     meet.groups = Array.isArray(source.groups) ? source.groups : [];
     meet.units = Array.isArray(source.units) ? source.units : [];
     meet.qrRegistrationEnabled = source.qrRegistrationEnabled !== false;
@@ -765,7 +850,7 @@
     makeId, isPlainObject, defaultRules, normalizeRules, emptyMeetData,
     normalizeGenderGroup, eventKeyOf, normalizeRegistrationProject,
     normalizeEvent, eventDefaultsFromCatalog, deriveEventsFromLegacy,
-    normalizeContainer, normalizeMeet, isContainer,
+    normalizeContainer, normalizeMeet, cleanDirtyEventNames, isContainer,
     readContainer, activeMeetId, getMeet, getMeetById, getCurrentMeet, readCurrent,
     writeContainer, writeCurrent, writeCurrentCritical, patchCurrent,
     listMeets, createMeet, importMeet, updateMeet, deleteMeet, selectMeet,

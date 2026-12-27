@@ -228,10 +228,14 @@ function getResultEvents() {
   const athleteById = new Map(resultsData.athletes.map(athlete => [String(athlete.id), athlete]));
   const events = new Map();
   resultsData.registrations.forEach(registration => {
-    const athlete = athleteById.get(String(registration.athleteId));
-    if (!athlete || !registration.eventName) return;
-    const genderGroup = resultGenderOf(athlete.gender || registration.genderGroup);
-    const grade = resultGradeOfAthlete(athlete);
+    if (!registration.eventName) return;
+    const isTeam = resultEventIsTeam(registration);
+    const athlete = isTeam ? null : athleteById.get(String(registration.athleteId));
+    if (!isTeam && !athlete) return;
+    const genderGroup = resultGenderOf(athlete?.gender || registration.genderGroup);
+    const grade = isTeam
+      ? resultGradeOf(registration.teamName || registration.unitName)
+      : resultGradeOfAthlete(athlete);
     const key = resultEventKey(registration.eventName, genderGroup, grade);
     const item = events.get(key) || {
       key,
@@ -239,13 +243,24 @@ function getResultEvents() {
       genderGroup,
       grade,
       eventType: registration.eventType === 'field' ? 'field' : 'track',
-      isTeamEvent: resultEventIsTeam(registration),
+      isTeamEvent: isTeam,
       athleteIds: [],
+      teamNames: [],
     };
-    item.isTeamEvent ||= resultEventIsTeam(registration);
+    item.isTeamEvent ||= isTeam;
     if (registration.eventType === 'field') item.eventType = 'field';
-    const athleteId = String(athlete.id);
-    if (!item.athleteIds.includes(athleteId)) item.athleteIds.push(athleteId);
+    if (isTeam) {
+      /* 团队项目按单位登记：队员名单可待定，编排与成绩录入不受影响 */
+      const teamName = String(registration.teamName || registration.unitName || '').trim();
+      if (teamName && !item.teamNames.includes(teamName)) item.teamNames.push(teamName);
+      (Array.isArray(registration.athleteIds) ? registration.athleteIds : []).forEach(id => {
+        const sid = String(id);
+        if (!item.athleteIds.includes(sid)) item.athleteIds.push(sid);
+      });
+    } else {
+      const athleteId = String(athlete.id);
+      if (!item.athleteIds.includes(athleteId)) item.athleteIds.push(athleteId);
+    }
     events.set(key, item);
   });
   return [...events.values()].sort((a, b) =>
@@ -260,10 +275,14 @@ function migrateLegacyResultKeys(data) {
   const athleteById = new Map(data.athletes.map(athlete => [String(athlete.id), athlete]));
   const eventKeys = new Map();
   data.registrations.forEach(registration => {
-    const athlete = athleteById.get(String(registration.athleteId));
-    if (!athlete || !registration.eventName) return;
-    const gender = resultGenderOf(athlete.gender || registration.genderGroup);
-    const grade = resultGradeOfAthlete(athlete);
+    if (!registration.eventName) return;
+    const isTeam = resultEventIsTeam(registration);
+    const athlete = isTeam ? null : athleteById.get(String(registration.athleteId));
+    if (!isTeam && !athlete) return;
+    const gender = resultGenderOf(athlete?.gender || registration.genderGroup);
+    const grade = isTeam
+      ? resultGradeOf(registration.teamName || registration.unitName)
+      : resultGradeOfAthlete(athlete);
     const key = resultEventKey(registration.eventName, gender, grade);
     eventKeys.set(`${String(registration.eventName).trim().toLowerCase()}|${gender}|${grade}`, key);
   });
@@ -314,19 +333,51 @@ function resultEntriesForEvent(event) {
   }
 
   const classes = new Map();
+  /* 团队项目按单位登记：即使队员名单待定（无 athleteId），也要生成成绩录入行 */
+  const teamNames = Array.isArray(event.teamNames) && event.teamNames.length
+    ? event.teamNames
+    : [...new Set(resultsData.registrations
+      .filter(reg => resultEventIsTeam(reg) && String(reg.eventName).trim().toLowerCase() === event.eventName.toLowerCase())
+      .map(reg => String(reg.teamName || reg.unitName || '').trim()).filter(Boolean))];
+  teamNames.forEach(teamName => {
+    const key = String(teamName).replace(/\s+/g, '');
+    const ids = resultsData.registrations
+      .filter(reg => resultEventIsTeam(reg)
+        && String(reg.eventName).trim().toLowerCase() === event.eventName.toLowerCase()
+        && String(reg.teamName || reg.unitName || '').trim() === teamName)
+      .flatMap(reg => Array.isArray(reg.athleteIds) ? reg.athleteIds : []);
+    classes.set(key || teamName, {
+      key: `team:${event.key}:${teamName}`,
+      athleteIds: [...new Set(ids.map(String))],
+      title: resultClassLabel(event.grade, teamName),
+      className: teamName,
+      grade: event.grade,
+      bibNumber: '',
+      rosterPending: ids.length === 0,
+    });
+  });
+  /* 兼容旧版按个人展开的团队报名：把同班运动员汇总为一个队（已按单位建队时不重复） */
   event.athleteIds.forEach(athleteId => {
     const athlete = athleteById.get(athleteId);
     if (!athlete) return;
+    const classKey = String(athlete.className || '').replace(/\s+/g, '');
+    if (classKey && classes.has(classKey)) {
+      const existing = classes.get(classKey);
+      if (!existing.athleteIds.includes(athleteId)) existing.athleteIds.push(athleteId);
+      existing.rosterPending = false;
+      return;
+    }
     const key = `${athlete.grade}|${athlete.className}`;
     const entry = classes.get(key) || {
       key: `team:${event.key}:${key}`,
       athleteIds: [],
-        title: resultClassLabel(athlete.grade, athlete.className),
-        className: resultClassOf(athlete),
-        grade: resultGradeOfAthlete(athlete),
+      title: resultClassLabel(athlete.grade, athlete.className),
+      className: resultClassOf(athlete),
+      grade: resultGradeOfAthlete(athlete),
       bibNumber: '',
     };
-    entry.athleteIds.push(athleteId);
+    if (!entry.athleteIds.includes(athleteId)) entry.athleteIds.push(athleteId);
+    entry.rosterPending = false;
     classes.set(key, entry);
   });
   return [...classes.values()].sort((a, b) =>
@@ -397,7 +448,7 @@ function renderResultEntry() {
           const saved = resultRecordFor(entry);
           const best = saved?.bestValue == null ? '—' : formatResultValue(saved.bestValue, event.eventType);
           const score = saved?.rank ? `第 ${saved.rank} 名 · ${saved.points || 0} 分` : '未排名';
-          const name = `<strong>${resultEscape(entry.title)}</strong>${entry.bibNumber ? `<span class="result-bib">号码 ${resultEscape(entry.bibNumber)}</span>` : ''}${event.isTeamEvent ? `<span class="result-bib">${entry.athleteIds.length} 名队员</span>` : `<span class="result-bib">${resultEscape(resultClassLabel(entry.grade, entry.className))}</span>`}`;
+          const name = `<strong>${resultEscape(entry.title)}</strong>${entry.bibNumber ? `<span class="result-bib">号码 ${resultEscape(entry.bibNumber)}</span>` : ''}${event.isTeamEvent ? `<span class="result-bib">${entry.rosterPending ? '队员待定' : `${entry.athleteIds.length} 名队员`}</span>` : `<span class="result-bib">${resultEscape(resultClassLabel(entry.grade, entry.className))}</span>`}`;
           const inputs = event.eventType === 'track'
             ? `<input class="result-score-input" data-entry-key="${resultEscape(entry.key)}" data-attempt="0"
                 type="text" inputmode="decimal" autocomplete="off"

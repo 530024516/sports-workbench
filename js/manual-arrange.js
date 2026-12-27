@@ -28,8 +28,11 @@ const ManualArrange = (() => {
   }
 
   function projectTitleOf(entry) {
-    const gender = E().normalizeGenderGroup(entry?.genderGroup) === 'female' ? '女子' : '男子';
-    return `${gender}${String(entry?.eventName ?? '').trim()}`;
+    const gender = E().normalizeGenderGroup(entry?.genderGroup);
+    const name = String(entry?.eventName ?? '').trim();
+    if (gender === 'female') return `女子${name}`;
+    if (gender === 'mixed') return name;   // 混合/团队项目不硬加「男子」前缀
+    return `男子${name}`;
   }
 
   /** 径赛每组容量 = 项目自身道数（优先）或赛事设置径赛跑道数（默认 4），田赛给合理上限；绝不回退 6 */
@@ -51,7 +54,37 @@ const ManualArrange = (() => {
         || (a.orderSeq || 0) - (b.orderSeq || 0));
   }
 
-  /** 报名中属于该项目 + 性别的运动员（去重，字符串 id 归一） */
+  /** 团队报名按单位形成的队伍条目：一条团队报名 = 一个参赛单位 = 一条道次 */
+  function teamRosterGroups(key, meetData) {
+    const [eventName, genderGroup] = String(key).split('|');
+    const athletes = Array.isArray(meetData?.athletes) ? meetData.athletes : [];
+    const athleteById = new Map(athletes.map(item => [String(item.id), item]));
+    const groups = [];
+    (Array.isArray(meetData?.registrations) ? meetData.registrations : []).forEach(reg => {
+      if (reg.isTeamEvent !== true && reg.isTeam !== true) return;
+      if (String(reg.eventName ?? '').trim() !== eventName) return;
+      const gender = E().normalizeGenderGroup(reg.genderGroup || 'mixed');
+      if (gender !== E().normalizeGenderGroup(genderGroup)) return;
+      const unitName = String(reg.teamName || reg.unitName || '').trim() || '参赛单位';
+      const ids = (Array.isArray(reg.athleteIds) ? reg.athleteIds : [])
+        .map(id => String(id)).filter(id => athleteById.has(id));
+      const rosterNames = Array.isArray(reg.rosterNames) && reg.rosterNames.length
+        ? reg.rosterNames
+        : ids.map(id => athleteById.get(id)?.name).filter(Boolean);
+      groups.push({
+        id: `team:${reg.id || unitName}`,
+        registrationId: String(reg.id || ''),
+        teamName: unitName,
+        unitId: String(reg.unitId || ''),
+        ids,
+        rosterNames,
+        grade: Number(reg.grade) || 0,
+      });
+    });
+    return groups;
+  }
+
+  /** 报名中属于该项目 + 性别的运动员（去重，字符串 id 归一；兼容团队报名的 athleteIds） */
   function eligibleAthletes(key, meetData) {
     const athletes = Array.isArray(meetData?.athletes) ? meetData.athletes : [];
     const athleteById = new Map(athletes.map(item => [String(item.id), item]));
@@ -59,6 +92,16 @@ const ManualArrange = (() => {
     const ids = [];
     (Array.isArray(meetData?.registrations) ? meetData.registrations : []).forEach(reg => {
       if (String(reg.eventName ?? '').trim() !== eventName) return;
+      const isTeam = reg.isTeamEvent === true || reg.isTeam === true;
+      if (isTeam) {
+        (Array.isArray(reg.athleteIds) ? reg.athleteIds : []).forEach(id => {
+          const athlete = athleteById.get(String(id));
+          if (!athlete) return;
+          const idStr = String(athlete.id);
+          if (!ids.includes(idStr)) ids.push(idStr);
+        });
+        return;
+      }
       const athlete = athleteById.get(String(reg.athleteId));
       if (!athlete) return;
       const gender = E().normalizeGenderGroup(athlete.gender || reg.genderGroup);
@@ -83,11 +126,24 @@ const ManualArrange = (() => {
       .map(item => [String(item.id), item]));
     const regKeys = new Map();
     registrations.forEach(reg => {
+      if (!reg.eventName) return;
       const athlete = athleteById.get(String(reg.athleteId));
-      if (!athlete || !reg.eventName) return;
+      if (reg.isTeamEvent === true || reg.isTeam === true || !reg.athleteId) {
+        /* 团队项目按单位登记，队员名单可待定：仍需在编排页可见，不参与个人道次分配 */
+        const key = projectKeyOf({ eventName: reg.eventName, genderGroup: reg.genderGroup || 'mixed' });
+        regKeys.set(key, (regKeys.get(key) || 0) + 1);
+        return;
+      }
+      if (!athlete) return;
       const gender = E().normalizeGenderGroup(athlete.gender || reg.genderGroup);
       const key = projectKeyOf({ eventName: reg.eventName, genderGroup: gender });
       regKeys.set(key, (regKeys.get(key) || 0) + 1);
+    });
+    /* 项目设置里新加的团队项目即便暂未登记报名，也在编排页列出（状态「待编排」） */
+    (Array.isArray(meetData?.events) ? meetData.events : []).forEach(ev => {
+      if (String(ev?.participation || '') !== 'team' || !String(ev?.name || '').trim()) return;
+      const key = projectKeyOf({ eventName: ev.name, genderGroup: ev.gender || 'mixed' });
+      if (!regKeys.has(key)) regKeys.set(key, 0);
     });
     const allKeys = [...new Set([...byKey.keys(), ...regKeys.keys()])];
 
@@ -124,7 +180,8 @@ const ManualArrange = (() => {
     const entries = ctx.getEntries() || [];
     const projectList = projectEntries(key, entries);
     const [eventName] = String(key).split('|');
-    if (!projectList.length && !eligibleAthletes(key, meetData).length) {
+    const teamGroups = teamRosterGroups(key, meetData);
+    if (!projectList.length && !teamGroups.length && !eligibleAthletes(key, meetData).length) {
       showDetailError('该项目没有报名运动员。');
       return;
     }
@@ -132,23 +189,67 @@ const ManualArrange = (() => {
     const settings = ctx.getSettings() || {};
     const venueKey = projectList[0]?.venueKey || E().classifyVenue(eventName, projectList[0]?.eventType);
     const capacity = capacityOf(settings, venueKey, eventName, meetData);
-    const allIds = eligibleAthletes(key, meetData).map(athlete => String(athlete.id));
+    const eventDef = (Array.isArray(meetData.events) ? meetData.events : [])
+      .find(ev => String(ev?.name || '').trim() === eventName);
+    const teamMode = Boolean(eventDef && eventDef.participation === 'team') || teamGroups.length > 0;
+    const teamById = new Map(teamGroups.map(team => [team.id, team]));
+    const effectiveVenue = teamMode ? 'track' : venueKey;
+    const effectiveCapacity = teamMode
+      ? capacityOf(settings, 'track', eventName, meetData)
+      : capacity;
+    const allIds = teamMode
+      ? teamGroups.map(team => team.id)
+      : eligibleAthletes(key, meetData).map(athlete => String(athlete.id));
     const assigned = new Set();
-    const groups = projectList.map(entry => {
-      const ids = (entry.participantIds || []).map(String);
-      ids.forEach(id => assigned.add(id));
-      return {
-        id: entry.id,
-        grade: entry.grade,
-        groupNumber: entry.groupNumber || 1,
-        round: entry.round || (venueKey === 'track' ? 'final' : 'field'),
-        ids,
-      };
-    });
+    let groups;
+    if (teamMode) {
+      /* 团队项目：一道一单位、每组最多 N 道（N = 竞赛设置道次） */
+      const laneLimit = Math.max(1, effectiveCapacity);
+      const sourceGroups = projectList.length
+        ? projectList.map(entry => ({
+          id: entry.id,
+          grade: entry.grade,
+          groupNumber: entry.groupNumber || 1,
+          round: entry.round || 'final',
+          ids: Array.isArray(entry.teamIds)
+            ? entry.teamIds.map(String)
+            : (Array.isArray(entry.laneTeams) ? entry.laneTeams.map(t => t.teamId) : []).filter(Boolean),
+        }))
+        : (() => {
+          const chunks = [];
+          for (let i = 0; i < allIds.length; i += laneLimit) chunks.push(allIds.slice(i, i + laneLimit));
+          return chunks.map((ids, index) => ({
+            id: `team-group-${index}`,
+            grade: 0,
+            groupNumber: index + 1,
+            round: 'final',
+            ids,
+          }));
+        })();
+      groups = sourceGroups.map(entry => {
+        const ids = (entry.ids || []).filter(id => teamById.has(id));
+        ids.forEach(id => assigned.add(id));
+        return { ...entry, ids };
+      });
+    } else {
+      groups = projectList.map(entry => {
+        const ids = (entry.participantIds || []).map(String);
+        ids.forEach(id => assigned.add(id));
+        return {
+          id: entry.id,
+          grade: entry.grade,
+          groupNumber: entry.groupNumber || 1,
+          round: entry.round || (effectiveVenue === 'track' ? 'final' : 'field'),
+          ids,
+        };
+      });
+    }
     draft = {
       key,
-      venueKey,
-      capacity,
+      venueKey: effectiveVenue,
+      capacity: effectiveCapacity,
+      teamMode,
+      teamById,
       allIds,
       unassigned: allIds.filter(id => !assigned.has(id)),
       groups,
@@ -222,6 +323,7 @@ const ManualArrange = (() => {
     const groupSize = Math.max(1, Math.min(maxSize, draft.capacity || maxSize));
     const order = settings.gradeRandom ? 'grade-asc' : 'mixed';
     const track = draft.venueKey === 'track';
+    const teamMode = Boolean(draft.teamMode);
     root.innerHTML = `
       <div class="ev-modal-backdrop" id="maAutoModalBackdrop" onclick="if(event.target===this)ManualArrange.closeAutoArrangeModal()">
         <div class="ev-modal ma-auto-modal" role="dialog" aria-modal="true" aria-labelledby="maAutoModalTitle">
@@ -233,7 +335,7 @@ const ManualArrange = (() => {
             <div class="ev-modal-body">
               <p class="meet-guidance">设置当前项目的自动分组规则；点击【生成】只更新当前草稿，需再点手动编排页的【保存】才会写入云端，【放弃】可恢复原状。</p>
               <div class="ev-field-row">
-                <label class="ev-field"><span>每组人数</span>
+                <label class="ev-field"><span>${teamMode ? '每组道数' : '每组人数'}</span>
                   <input id="maAutoGroupSize" type="number" min="1" max="${maxSize}" value="${groupSize}">
                 </label>
                 <label class="ev-field"><span>排列顺序</span>
@@ -251,7 +353,9 @@ const ManualArrange = (() => {
                     <option value="random">随机分配位置</option>
                   </select>
                 </label>
-                <div class="ma-auto-limit">${track ? `径赛上限 ${maxSize} 人（${E().normalizeLaneCount(settings.laneCount ?? meetData.laneCount)} 道）` : `田赛每组上限 ${maxSize} 人`} · 共 ${draft.allIds.length} 人报名</div>
+                <div class="ma-auto-limit">${teamMode
+                  ? `竞赛设置每条跑道 ${maxSize} 道 · 共 ${draft.allIds.length} 队报名`
+                  : (track ? `径赛上限 ${maxSize} 人（${E().normalizeLaneCount(settings.laneCount ?? meetData.laneCount)} 道）` : `田赛每组上限 ${maxSize} 人`) + ` · 共 ${draft.allIds.length} 人报名`}</div>
               </div>
               <fieldset class="arrange-rules">
                 <legend>编排规则</legend>
@@ -302,6 +406,19 @@ const ManualArrange = (() => {
   }
 
   function studentHTML(id, options = {}) {
+    if (draft?.teamMode) {
+      const team = draft.teamById.get(String(id));
+      if (!team) return '';
+      return `<div class="ma-student ma-team-item" draggable="true"
+        data-ma-drag="athlete" data-athlete-id="${escapeHTML(id)}"
+        data-from-group="${options.fromGroup === null ? 'unassigned' : options.fromGroup}"
+        data-from-position="${options.position - 1}">
+        <span class="ma-student-order">第${options.position}道</span>
+        <span class="ma-student-name">${escapeHTML(team.teamName)}</span>
+        <span class="ma-student-class">${escapeHTML(team.rosterNames.length ? team.rosterNames.join('、') : '队员待定')}</span>
+        ${options.dirty ? '<span class="ma-changed">已改</span>' : ''}
+      </div>`;
+    }
     const athlete = athleteById().get(String(id));
     if (!athlete) return '';
     const label = options.track ? `第${options.position}道` : `顺序${options.position}`;
@@ -324,12 +441,14 @@ const ManualArrange = (() => {
     const title = projectTitleOf({ eventName: info[0], genderGroup: info[1] });
     const assignedCount = draft.allIds.length - draft.unassigned.length;
     const track = draft.venueKey === 'track';
+    const teamMode = Boolean(draft.teamMode);
+    const unitLabel = teamMode ? '队' : '人';
     root.innerHTML = `
       <section class="card ma-detail-card" id="manualDetailCard">
         <div class="card-header ma-detail-header">
           <div>
             <div class="card-title"><span>✍️</span> ${escapeHTML(title)} · 手动编排</div>
-            <div class="card-subtitle">已分组 ${assignedCount} / ${draft.allIds.length} 人 · 每组容量 ${draft.capacity} 人 · 拖动学生调整组别与顺序</div>
+            <div class="card-subtitle">已分组 ${assignedCount} / ${draft.allIds.length} ${unitLabel} · 每组最多 ${draft.capacity} 道（竞赛设置）· 拖动${teamMode ? '单位' : '学生'}调整道次与组别</div>
           </div>
           <div class="meet-toolbar-actions">
             <button class="btn btn-secondary" type="button" onclick="ManualArrange.closeDetail()">← 返回</button>
@@ -342,15 +461,22 @@ const ManualArrange = (() => {
         <div class="card-body">
           <div class="ma-board">
             <section class="ma-unassigned" data-ma-drop-unassigned="1">
-              <header><strong>未分组</strong><span>${draft.unassigned.length} 人</span></header>
+              <header><strong>未分组</strong><span>${draft.unassigned.length} ${unitLabel}</span></header>
               <div class="ma-unassigned-list">${draft.unassigned.length
-                ? draft.unassigned.map(id => `<div class="ma-student" draggable="true"
-                    data-ma-drag="athlete" data-athlete-id="${escapeHTML(id)}"
-                    data-from-group="unassigned" data-from-position="-1">
-                    <span class="ma-student-name">${escapeHTML(athletes.get(String(id))?.name || id)}</span>
-                    <span class="ma-student-class">${escapeHTML(athletes.get(String(id))?.className || '')}</span>
-                  </div>`).join('')
-                : '<p class="meet-muted">所有报名学生均已分组</p>'}</div>
+                ? draft.unassigned.map(id => teamMode
+                  ? `<div class="ma-student ma-team-item" draggable="true"
+                      data-ma-drag="athlete" data-athlete-id="${escapeHTML(id)}"
+                      data-from-group="unassigned" data-from-position="-1">
+                      <span class="ma-student-name">${escapeHTML(draft.teamById.get(String(id))?.teamName || id)}</span>
+                      <span class="ma-student-class">${escapeHTML((draft.teamById.get(String(id))?.rosterNames || []).join('、') || '队员待定')}</span>
+                    </div>`
+                  : `<div class="ma-student" draggable="true"
+                      data-ma-drag="athlete" data-athlete-id="${escapeHTML(id)}"
+                      data-from-group="unassigned" data-from-position="-1">
+                      <span class="ma-student-name">${escapeHTML(athletes.get(String(id))?.name || id)}</span>
+                      <span class="ma-student-class">${escapeHTML(athletes.get(String(id))?.className || '')}</span>
+                    </div>`).join('')
+                : `<p class="meet-muted">所有报名${teamMode ? '单位' : '学生'}均已分组</p>`}</div>
             </section>
             <section class="ma-groups">
               ${draft.groups.length ? draft.groups.map((group, groupIndex) => `
@@ -358,14 +484,14 @@ const ManualArrange = (() => {
                   data-ma-drop-group="${groupIndex}">
                   <header>
                     <strong>第 ${groupIndex + 1} 组${group.grade ? ` · ${group.grade}年级` : ''}</strong>
-                    <span>${group.ids.length} / ${draft.capacity} 人${draft.dirtyGroups.has(groupIndex) ? ' · 已改' : ''}</span>
+                    <span>${group.ids.length} / ${draft.capacity} 道${draft.dirtyGroups.has(groupIndex) ? ' · 已改' : ''}</span>
                   </header>
                   <div class="ma-group-list" data-ma-drop-group="${groupIndex}" data-ma-drop-pos="${group.ids.length}">
                     ${group.ids.length ? group.ids.map((id, pos) =>
                       `<div data-ma-drop-group="${groupIndex}" data-ma-drop-pos="${pos}">
                         ${studentHTML(id, { track, position: pos + 1, fromGroup: groupIndex, dirty: draft.dirtyGroups.has(groupIndex) })}
                       </div>`).join('')
-                      : '<p class="meet-muted ma-group-empty">把学生拖到此处加入本组</p>'}
+                      : '<p class="meet-muted ma-group-empty">把参赛单位拖到此处分配道次</p>'}
                   </div>
                 </article>`).join('')
                 : '<div class="meet-empty">暂无分组，点击【+ 添加组】后拖入学生。</div>'}
@@ -469,6 +595,26 @@ const ManualArrange = (() => {
     const athletes = athleteById();
     const eventName = String(draft.key).split('|')[0];
     const maxCapacity = capacityOf(settings, draft.venueKey, eventName, meetData);
+    if (draft.teamMode) {
+      /* 团队项目：一道一单位，按竞赛设置道次把队伍顺序分入各组 */
+      const requested = Number(options?.groupSize);
+      const laneLimit = Number.isFinite(requested) && requested > 0
+        ? Math.max(1, Math.min(maxCapacity, Math.floor(requested))) : maxCapacity;
+      draft.capacity = laneLimit;
+      const chunks = [];
+      for (let i = 0; i < draft.allIds.length; i += laneLimit) chunks.push(draft.allIds.slice(i, i + laneLimit));
+      draft.groups = chunks.map((ids, index) => ({
+        id: `manual-team-${Date.now()}-${index}`,
+        grade: 0,
+        groupNumber: index + 1,
+        round: 'final',
+        ids,
+      }));
+      draft.unassigned = [];
+      draft.dirtyGroups = new Set();
+      renderDetail();
+      return;
+    }
     const requestedSize = Number(options?.groupSize);
     const capacity = Number.isFinite(requestedSize) && requestedSize > 0
       ? Math.max(1, Math.min(maxCapacity, Math.floor(requestedSize)))
@@ -538,6 +684,44 @@ const ManualArrange = (() => {
       const template = draft.baseEntries.find(entry => entry.id === group.id) || sample || {};
       const grade = group.grade || Number(athletes.get(String(group.ids[0]))?.grade)
         || template.grade || 0;
+      if (draft.teamMode) {
+        const laneTeams = group.ids.map((teamId, lanePos) => {
+          const team = draft.teamById.get(String(teamId)) || {};
+          return {
+            lane: lanePos + 1,
+            teamId: String(teamId),
+            teamName: team.teamName || '',
+            unitId: team.unitId || '',
+            athleteIds: [...(team.ids || [])],
+            rosterNames: [...(team.rosterNames || [])],
+          };
+        });
+        const participantIds = laneTeams.flatMap(item => item.athleteIds);
+        const lane = laneTeams.flatMap(item => item.athleteIds.map(() => item.lane));
+        return {
+          ...template,
+          ...keepTime(template),
+          id: group.id || `manual-team-${Date.now()}-${index}`,
+          eventKey: template.eventKey || `${grade}|${genderGroup}|${String(eventName).trim().toLowerCase()}`,
+          eventName,
+          genderGroup,
+          grade,
+          isTeamEvent: true,
+          eventType: 'track',
+          venueKey: 'track',
+          venue: template.venue || venue.name,
+          round: 'final',
+          groupNumber: group.groupNumber || index + 1,
+          teamIds: laneTeams.map(item => item.teamId),
+          teamNames: laneTeams.map(item => item.teamName),
+          teamName: laneTeams.map(item => item.teamName).join('、'),
+          laneTeams,
+          participantIds,
+          lane,
+          groupSize: laneTeams.length,
+          fieldOrderMode: template.fieldOrderMode || '',
+        };
+      }
       return {
         ...template,
         ...keepTime(template),
@@ -554,6 +738,7 @@ const ManualArrange = (() => {
         participantIds: [...group.ids],
         lane: draft.venueKey === 'track' ? group.ids.map((_, pos) => pos + 1) : [],
         groupSize: group.ids.length,
+        ...(group.teamName ? { teamName: group.teamName } : {}),
         fieldOrderMode: template.fieldOrderMode || '',
       };
     }).filter(entry => entry.participantIds.length > 0 || draft.groups.length === 1);
@@ -621,7 +806,7 @@ const ManualArrange = (() => {
   }
 
   return {
-    configure, projectKeyOf, projectTitleOf, renderVenueProjectBooks,
+    configure, projectKeyOf, projectTitleOf, renderVenueProjectBooks, eligibleAthletes, teamRosterGroups,
     openDetail, closeDetail, saveDetail, addGroup, autoArrangeCurrent, applyDrop,
     openAutoArrangeModal, closeAutoArrangeModal, submitAutoArrangeForm,
     getDraft: () => draft,
