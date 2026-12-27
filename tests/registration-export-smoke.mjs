@@ -99,7 +99,7 @@ await test('① 单单位工作簿：标题/规则/参赛单位/动态项目列/
   assert.ok(personal.conditionalFormattings.some(rule => rule.formula.includes('>2')));
   const relay = workbook.sheets[1];
   assert.equal(relay.name, '接力与集体');
-  assert.equal(relay.rows[2].join('|'), '项目|1队|2队|3队');
+  assert.equal(relay.rows[2].join('|'), '项目|运动员1|运动员2|运动员3|运动员4');
   assert.equal(relay.rows[3][0], '4×100米接力');
 });
 
@@ -159,7 +159,7 @@ await test('⑤ 标红公式：只按「超过」判断且不重复计数 1，�
   assert.ok(cf.includes('>2'), '每人超过 2 项才标红');
   assert.ok(!cf.includes('"1.0"'), '不能重复计数 1 与 1.0');
   const relayCf = wb.sheets[1].conditionalFormattings.map(r => r.formula).join(' || ');
-  assert.ok(relayCf.includes('>1'), '接力按每单位限报队数标红');
+  assert.ok(relayCf.includes('COUNTA(') && relayCf.includes('>4'), '接力按每队 4 名运动员，超过才标红');
 });
 
 await test('⑥ 从已有运动员自动识别单位，按当前赛事隔离且兼容多种字段', () => {
@@ -315,17 +315,18 @@ await test('⑬ 运动员弹窗报名项目来自项目设置：性别过滤 / �
   assert.deepEqual(mgr.getEventOptions().map(e => e.name), ['100米', '200米', '跳远', '4×100米接力'],
     '项目列表必须来自当前赛事项目设置');
 
-  // 男子运动员：默认显示男子 + 混合，女子项目隐藏；团队项目禁用；已报名回填选中
+  // 男子运动员：默认显示男子 + 混合，女子项目隐藏；团队项目可勾选；已报名回填选中
   getEl('regAthleteGender').value = 'male';
   mgr.openAthleteModal('a1');
   let html = getEl('regAthleteEventsBox').innerHTML;
-  assert.ok(html.includes('100米') && html.includes('跳远') && html.includes('4×100米接力（队伍）'),
+  assert.ok(html.includes('100米') && html.includes('跳远') && html.includes('4×100米接力（团队）'),
     '男子视图应含男子项目、混合项目与团队项目');
   assert.ok(!html.includes('value="200米"'), '男子视图不应出现女子项目');
   assert.ok(/value="100米"[^>]*checked/.test(html) && /value="跳远"[^>]*checked/.test(html),
     '旧报名结构（projectName/events 数组）应回填为选中');
-  assert.ok(/value="4×100米接力"[^>]*disabled/.test(html) && html.includes('仅单位报名'),
-    '团队/接力项目在个人弹窗中应禁用并说明');
+  assert.ok(/value="4×100米接力"[^>]*data-team="1"/.test(html) && !/value="4×100米接力"[^>]*disabled/.test(html)
+    && html.includes('不占个人名额'),
+  '团队/接力项目在运动员弹窗中应可手动勾选且不占个人名额');
 
   // 查看全部项目：显示女子项目
   getEl('regAthleteShowAllEvents').checked = true;
@@ -628,6 +629,69 @@ await test('⑲ 已删除单位「2.1」残留在接力表时不得复活成幽�
   assert.ok(report.issues.some(msg => msg.includes('2.1') && msg.includes('未找到对应运动员')),
     `应给出接力单位无对应运动员的提醒：${JSON.stringify(report.issues)}`);
   assert.ok(!report.registrations.some(r => r.isTeamEvent && r.teamName === '2.1'));
+});
+
+await test('⑳ 新接力模板：运动员1~4 填姓名，2 人不标红/可导入，超 4 人只记前 4 人', () => {
+  const meet = {
+    ...baseMeet.meets[0],
+    events: [
+      ...baseMeet.meets[0].events,
+      { id: 'e4', name: '4×100米接力', type: 'track', participation: 'team' },
+    ],
+    rules: { maxEventsPerPerson: 2, maxPerUnitPerEvent: 3, maxTeamsPerEvent: 1 },
+    units: [{ id: 'u1', name: '四年级2', groupId: 'g1' }],
+    groups: [{ id: 'g1', name: '四年级' }],
+    athletes: ['张三', '李四', '王五', '赵六', '钱七'].map((name, i) => ({
+      id: `a${i + 1}`, name, gender: 'male', unitId: 'u1', unitName: '四年级2', className: '四年级2', groupId: 'g1',
+    })),
+    registrations: [],
+  };
+  const { ctx } = createEnv({ pe_sports_meet_v1: { version: 2, currentMeetId: 'm1', meets: [meet] } });
+  const RM = ctx.RegistrationManager;
+  const workbook = ctx.buildUnitRegistrationWorkbook({
+    meet, unit: meet.units[0], events: meet.events, athletes: meet.athletes,
+  });
+  const personal = workbook.sheets[0];
+  const detected = RM.detectDataStartRow(personal.rows, '姓名');
+  const rows = personal.rows.slice(detected.index);
+  rows.headerRow = detected.index;
+  rows.preamble = personal.rows.slice(0, detected.index);
+  rows.prefilledUnit = RM.extractSheetPreamble(rows.preamble).prefilledUnit;
+  const relay = workbook.sheets[1];
+  assert.equal(relay.rows[2].join('|'), '项目|运动员1|运动员2|运动员3|运动员4');
+  assert.ok(relay.conditionalFormattings.every(rule => rule.formula.includes('>4')),
+    '4×100米接力只在超过 4 名运动员时标红，2 个名字不标红');
+  const relayDetected = RM.detectDataStartRow(relay.rows, '项目');
+  const relayRows = relay.rows.slice(relayDetected.index);
+  relayRows[1][1] = '张三'; relayRows[1][2] = '李四'; // 仅 2 人，合法可导入
+  const two = RM.parseUploadedRegistrationSheet(rows, relayRows);
+  assert.equal(two.errors.length, 0, JSON.stringify(two.errors));
+  assert.equal(two.registrations.filter(r => r.eventName === '4×100米接力' && r.isTeamEvent).length, 2);
+  assert.ok(!two.issues.some(msg => msg.includes('未找到对应运动员')), '2 名队员不应报无对应运动员');
+  relayRows[1][3] = '王五'; relayRows[1][4] = '赵六、钱七'; // 第 4 列填 2 人，共 5 人超过每队 4 人
+  const five = RM.parseUploadedRegistrationSheet(rows, relayRows);
+  assert.equal(five.registrations.filter(r => r.eventName === '4×100米接力' && r.isTeamEvent).length, 4,
+    '超过每队 4 人按前 4 人记录');
+  assert.ok(five.issues.some(msg => msg.includes('超过每队 4 人')));
+});
+
+await test('㉑ 运动员弹窗可手动勾选团队项目且不占个人限报名额', () => {
+  const { ctx, Store, getEl } = createEnv({ pe_sports_meet_v1: baseMeet });
+  const mgr = ctx.RegistrationManager;
+  mgr.openAthleteModal('a1');
+  const teamInput = { value: '4×100米接力', checked: true, dataset: { team: '1', key: '4×100米接力' } };
+  mgr.toggleAthleteProject(teamInput);
+  assert.equal(teamInput.checked, true, '团队项目应可勾选');
+  mgr.toggleAthleteProject({ value: '100米', checked: true, dataset: { team: '0', key: '100米' } });
+  mgr.toggleAthleteProject({ value: '跳远', checked: true, dataset: { team: '0', key: '跳远' } });
+  getEl('regAthleteName').value = '张三';
+  getEl('regAthleteUnit').value = 'u1';
+  getEl('regAthleteClass').value = '一年级一班';
+  mgr.submitAthlete({ preventDefault() {} });
+  const regs = Store.read('pe_sports_meet_v1').meets[0].registrations.filter(r => r.athleteId === 'a1');
+  assert.ok(regs.some(r => r.eventName === '4×100米接力' && r.isTeamEvent === true),
+    '手动勾选的团队项目必须写入报名记录');
+  assert.equal(regs.filter(r => !r.isTeamEvent).length, 2, '团队项目不占每人限报 2 项名额');
 });
 
 if (results.some(r => !r.ok)) process.exit(1);

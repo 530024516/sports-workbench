@@ -100,9 +100,57 @@ function resultGenderOf(value) {
   return MeetModel.normalizeGenderGroup(value) === 'female' ? 'female' : 'male';
 }
 
+const RESULT_CN_DIGITS = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+function resultGradeNumber(text) {
+  const str = String(text ?? '').trim();
+  if (!str) return 0;
+  const arabic = /^(\d+)/.exec(str);
+  if (arabic) return Number(arabic[1]) || 0;
+  const cn = /^([一二三四五六七八九十]+)/.exec(str);
+  if (!cn) return 0;
+  const word = cn[1];
+  if (RESULT_CN_DIGITS[word]) return RESULT_CN_DIGITS[word];
+  if (word.startsWith('十')) return 10 + (RESULT_CN_DIGITS[word.slice(1)] || 0);
+  if (word.endsWith('十')) return (RESULT_CN_DIGITS[word[0]] || 0) * 10;
+  return 0;
+}
+
+/** 兼容数字年级（2 / "2年级"）与中文年级（"二年级1"、"六年级2班"），未知返回 0 */
 function resultGradeOf(value) {
-  const num = Number(typeof value === 'string' ? (/^(\d+)/.exec(value)?.[1] || value) : value);
-  return Number.isFinite(num) && num > 0 ? num : 0;
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  const str = String(value ?? '').trim();
+  if (!str) return 0;
+  const gradeTag = /([一二三四五六七八九十\d]+)\s*年级/.exec(str);
+  return resultGradeNumber(gradeTag ? gradeTag[1] : str);
+}
+
+/** 运动员年级未知时不输出 undefined / 0，直接返回空串 */
+function resultGradeLabel(grade) {
+  const num = resultGradeOf(grade);
+  return num > 0 ? `${num}年级` : '';
+}
+
+/** 运动员班级/单位标签：兼容导入模板只有 className / unitName / teamName 的情况 */
+function resultClassOf(athlete) {
+  if (!athlete || typeof athlete !== 'object') return '';
+  return String(athlete.className || athlete.class || athlete.unitName || athlete.unit || athlete.teamName || '').trim();
+}
+
+function resultGradeOfAthlete(athlete) {
+  if (!athlete || typeof athlete !== 'object') return 0;
+  return resultGradeOf(athlete.grade || athlete.className || athlete.class || athlete.unitName || athlete.unit || athlete.teamName);
+}
+
+function resultClassLabel(grade, className) {
+  const label = resultGradeLabel(grade);
+  const cls = String(className || '').trim();
+  if (!label) return cls;
+  if (!cls || resultGradeNumber(cls) === resultGradeOf(grade)) return cls || label;
+  return `${label} ${cls}`;
+}
+
+function resultStripGradePrefix(text) {
+  return String(text || '').replace(/^[一二三四五六七八九十\d]+\s*年级\s*/, '').trim();
 }
 
 function resultEventKey(eventName, genderGroup, grade) {
@@ -154,7 +202,13 @@ function loadResultsData() {
     }
     const normalized = {
       ...parsed,
-      athletes: Array.isArray(parsed.athletes) ? parsed.athletes : [],
+      /* 🧱 导入的运动员常只有「二年级1 / 六年级2班」而无独立 grade 字段：
+         统一从班级/单位推导数字年级并兜底 className，杜绝成绩与排名页出现 undefined年级 / 0年级。 */
+      athletes: (Array.isArray(parsed.athletes) ? parsed.athletes : []).map(athlete => ({
+        ...athlete,
+        grade: resultGradeOfAthlete(athlete),
+        className: resultClassOf(athlete),
+      })),
       registrations: Array.isArray(parsed.registrations) ? parsed.registrations : [],
       results: normalizeResultsArray(parsed.results),
     };
@@ -177,7 +231,7 @@ function getResultEvents() {
     const athlete = athleteById.get(String(registration.athleteId));
     if (!athlete || !registration.eventName) return;
     const genderGroup = resultGenderOf(athlete.gender || registration.genderGroup);
-    const grade = resultGradeOf(athlete.grade);
+    const grade = resultGradeOfAthlete(athlete);
     const key = resultEventKey(registration.eventName, genderGroup, grade);
     const item = events.get(key) || {
       key,
@@ -209,7 +263,7 @@ function migrateLegacyResultKeys(data) {
     const athlete = athleteById.get(String(registration.athleteId));
     if (!athlete || !registration.eventName) return;
     const gender = resultGenderOf(athlete.gender || registration.genderGroup);
-    const grade = resultGradeOf(athlete.grade);
+    const grade = resultGradeOfAthlete(athlete);
     const key = resultEventKey(registration.eventName, gender, grade);
     eventKeys.set(`${String(registration.eventName).trim().toLowerCase()}|${gender}|${grade}`, key);
   });
@@ -223,20 +277,20 @@ function migrateLegacyResultKeys(data) {
           : { ...result, rank: null, points: 0 };
       }
       const athlete = athleteById.get(String(result.athleteId));
-      const grade = resultGradeOf(athlete?.grade) || resultGradeOf(/^(\d+)年级/.exec(result.classLabel || '')?.[1]);
+      const grade = resultGradeOfAthlete(athlete) || resultGradeOf(result.classLabel);
       const gender = resultGenderOf(result.genderGroup || athlete?.gender);
       if (!grade || !result.eventName || !result.genderGroup) return { ...result, rank: null, points: 0 };
       const lookup = `${String(result.eventName).trim().toLowerCase()}|${gender}|${grade}`;
       const eventKey = eventKeys.get(lookup);
       if (!eventKey) return { ...result, rank: null, points: 0 };
-      const className = athlete?.className || String(result.classLabel || '').replace(/^\d+年级\s*/, '');
+      const className = resultClassOf(athlete) || resultStripGradePrefix(result.classLabel);
       return {
         ...result,
         eventKey,
         entryKey: result.isTeamEvent
           ? `team:${eventKey}:${grade}|${className}`
           : `athlete:${eventKey}:${result.athleteId}`,
-        classLabel: result.isTeamEvent ? `${grade}年级 ${className}` : result.classLabel,
+        classLabel: result.isTeamEvent ? resultClassLabel(grade, className) : result.classLabel,
       };
     }),
   };
@@ -267,9 +321,9 @@ function resultEntriesForEvent(event) {
     const entry = classes.get(key) || {
       key: `team:${event.key}:${key}`,
       athleteIds: [],
-      title: `${athlete.grade}年级 ${athlete.className}`,
-      className: athlete.className,
-      grade: athlete.grade,
+        title: resultClassLabel(athlete.grade, athlete.className),
+        className: resultClassOf(athlete),
+        grade: resultGradeOfAthlete(athlete),
       bibNumber: '',
     };
     entry.athleteIds.push(athleteId);
@@ -303,7 +357,7 @@ function renderResultEntry() {
   document.getElementById('resultGenderFilter').value = resultGenderFilter;
   if (!events.some(event => event.key === selectedResultEvent)) selectedResultEvent = events[0]?.key || '';
   select.innerHTML = events.length
-    ? events.map(event => `<option value="${resultEscape(event.key)}" ${event.key === selectedResultEvent ? 'selected' : ''}>${event.grade}年级 · ${MeetModel.normalizeGenderGroup(event.genderGroup) === 'female' ? '女子组' : '男子组'} · ${resultEscape(event.eventName)} · ${event.isTeamEvent ? '团队项目' : event.eventType === 'track' ? '径赛' : '田赛'}</option>`).join('')
+    ? events.map(event => `<option value="${resultEscape(event.key)}" ${event.key === selectedResultEvent ? 'selected' : ''}>${resultEscape(resultGradeLabel(event.grade) || '未分年级')} · ${MeetModel.normalizeGenderGroup(event.genderGroup) === 'female' ? '女子组' : '男子组'} · ${resultEscape(event.eventName)} · ${event.isTeamEvent ? '团队项目' : event.eventType === 'track' ? '径赛' : '田赛'}</option>`).join('')
     : '<option value="">暂无已报名项目</option>';
 
   const panel = document.getElementById('resultEntryPanel');
@@ -343,7 +397,7 @@ function renderResultEntry() {
           const saved = resultRecordFor(entry);
           const best = saved?.bestValue == null ? '—' : formatResultValue(saved.bestValue, event.eventType);
           const score = saved?.rank ? `第 ${saved.rank} 名 · ${saved.points || 0} 分` : '未排名';
-          const name = `<strong>${resultEscape(entry.title)}</strong>${entry.bibNumber ? `<span class="result-bib">号码 ${resultEscape(entry.bibNumber)}</span>` : ''}${event.isTeamEvent ? `<span class="result-bib">${entry.athleteIds.length} 名队员</span>` : `<span class="result-bib">${entry.grade}年级 ${resultEscape(entry.className)}</span>`}`;
+          const name = `<strong>${resultEscape(entry.title)}</strong>${entry.bibNumber ? `<span class="result-bib">号码 ${resultEscape(entry.bibNumber)}</span>` : ''}${event.isTeamEvent ? `<span class="result-bib">${entry.athleteIds.length} 名队员</span>` : `<span class="result-bib">${resultEscape(resultClassLabel(entry.grade, entry.className))}</span>`}`;
           const inputs = event.eventType === 'track'
             ? `<input class="result-score-input" data-entry-key="${resultEscape(entry.key)}" data-attempt="0"
                 type="text" inputmode="decimal" autocomplete="off"
@@ -422,7 +476,7 @@ function calculateRankedResults(events, results) {
 }
 
 function getClassNameKey(athlete) {
-  return `${athlete.grade}年级 ${athlete.className}`;
+  return resultClassLabel(resultGradeOfAthlete(athlete), resultClassOf(athlete));
 }
 
 function renderResultSummary(events) {
@@ -453,7 +507,7 @@ function renderRankingList(events) {
 
   root.innerHTML = `<div class="result-rank-grid">${rankedEvents.map(({ event, rows }) => `
     <section class="result-rank-card">
-      <header><strong>${event.grade}年级 · ${resultEscape(event.eventName)}</strong><span>${MeetModel.normalizeGenderGroup(event.genderGroup) === 'female' ? '女子组' : '男子组'}${event.isTeamEvent ? ' · 接力双倍分' : ''}</span></header>
+      <header><strong>${resultEscape(resultGradeLabel(event.grade) || '未分年级')} · ${resultEscape(event.eventName)}</strong><span>${MeetModel.normalizeGenderGroup(event.genderGroup) === 'female' ? '女子组' : '男子组'}${event.isTeamEvent ? ' · 接力双倍分' : ''}</span></header>
       <div class="result-table-wrap"><table class="result-ranking-table">
         <thead><tr><th>名次</th><th>${event.isTeamEvent ? '班级' : '运动员'}</th><th>成绩</th><th>积分</th></tr></thead>
         <tbody>${rows.map(row => {
@@ -528,7 +582,7 @@ function getAwardRecipient(result, event) {
     return {
       name: athlete?.name || '未知运动员',
       className: athlete ? getClassNameKey(athlete) : result.classLabel || '',
-      classSortName: athlete?.className || String(result.classLabel || '').replace(/^\d+年级\s*/, ''),
+      classSortName: resultStripGradePrefix(resultClassOf(athlete) || result.classLabel),
     };
   }
 
@@ -543,7 +597,7 @@ function getAwardRecipient(result, event) {
   return {
     name: names.join('、') || teamClass || '参赛队',
     className: teamClass,
-    classSortName: teamClass.replace(/^\d+年级\s*/, ''),
+    classSortName: resultStripGradePrefix(teamClass),
   };
 }
 
@@ -581,7 +635,7 @@ function exportResultsBook() {
     .map(({ result, event }) => {
       const recipient = getAwardRecipient(result, event);
       return [
-        `${event.grade}年级`,
+        resultGradeLabel(event.grade),
         MeetModel.normalizeGenderGroup(event.genderGroup) === 'female' ? '女子组' : '男子组',
         event.eventName,
         result.rank,
@@ -632,7 +686,7 @@ function exportAwardList() {
     return;
   }
   downloadCSV(exportFilename('颁奖名单'), ['年级', '班级', '姓名/队员', '比赛项目', '性别组', '名次', '成绩'], rows.map(row => [
-    `${row.grade}年级`,
+    resultGradeLabel(row.grade),
     row.className,
     row.name,
     row.eventName,

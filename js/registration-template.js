@@ -1221,27 +1221,39 @@ function buildUnitRegistrationWorkbook(options = {}) {
   }];
 
   if (team.length) {
-    const teamCount = Math.max(3, maxTeams + 1);
+    /* 接力与集体按【运动员姓名】填写（4×100米接力 → 运动员1..运动员4），
+       不再用「1队/2队/3队」填单位名；标红只在【超过每队人数】时触发，
+       填 2 个名字不会立刻标红。 */
+    const teamSizeOf = event => {
+      const text = String(event?.name || '');
+      const relay = /(\d+)\s*[x×*]\s*\d+\s*(?:米|m)/i.exec(text);
+      if (relay) return Math.max(2, Number(relay[1]) || 4);
+      const people = /(\d+)\s*人/.exec(text);
+      if (people) return Math.max(2, Number(people[1]) || 4);
+      return 4;
+    };
+    const teamSize = Math.max(4, ...team.map(teamSizeOf));
     const firstRelayRow = 4;
     const lastRelayRow = 3 + team.length;
     const firstTeamCol = columnName(2);
-    const lastTeamCol = columnName(1 + teamCount);
-    const teamSlots = Array.from({ length: teamCount }, (_, i) => `IF(${columnName(2 + i)}${firstRelayRow}<>"",1,0)`).join('+');
+    const lastTeamCol = columnName(1 + teamSize);
+    const conditionalFormattings = team.map((_, index) => ({
+      sqref: `${firstTeamCol}${firstRelayRow + index}:${lastTeamCol}${firstRelayRow + index}`,
+      formula: `AND(COUNTA(${firstTeamCol}${firstRelayRow + index}:${lastTeamCol}${firstRelayRow + index})>${teamSize})`,
+    }));
     sheets.push({
       name: '接力与集体',
       rows: [
         titleRow, unitRow,
-        ['项目', ...Array.from({ length: teamCount }, (_, i) => `${i + 1}队`)],
-        ...team.map(event => [event.name, ...Array(teamCount).fill('')]),
-        [`填写说明：接力 / 集体项目填写单位名或队名；每单位每项限报 ${maxTeams} 队，超过会自动标红。`],
+        ['项目', ...Array.from({ length: teamSize }, (_, i) => `运动员${i + 1}`)],
+        ...team.map(event => [event.name, ...Array(teamSize).fill('')]),
+        [`填写说明：接力 / 集体项目按运动员姓名填写（运动员1~运动员${teamSize}）；`
+          + `每单位每项限报 ${maxTeams} 队，每队限 ${teamSize} 名运动员，超过会自动标红。`],
       ],
       headerRow: 2,
-      colWidths: [22, ...Array(teamCount).fill(14)],
+      colWidths: [22, ...Array(teamSize).fill(14)],
       freezeRow: 3,
-      conditionalFormattings: [{
-        sqref: `${firstTeamCol}${firstRelayRow}:${lastTeamCol}${lastRelayRow}`,
-        formula: `AND(${teamSlots}>${maxTeams})`,
-      }],
+      conditionalFormattings,
     });
   }
   return { sheets };

@@ -882,9 +882,9 @@
     const checkboxHTML = (name, key, isTeam, title) => `
       <label class="reg-event-check${isTeam ? ' is-team' : ''}" title="${escapeHTML(title)}">
         <input type="checkbox" name="regAthleteProjects" value="${escapeHTML(name)}"
-          data-action="athlete-event-toggle" data-key="${escapeHTML(key)}" data-team="${isTeam ? '1' : '0'}"${selected.has(key) ? ' checked' : ''}${isTeam ? ' disabled' : ''}>
-        <span>${escapeHTML(name)}${isTeam ? '（队伍）' : ''}</span>
-        ${isTeam ? '<em class="reg-event-badge">仅单位报名</em>' : ''}
+          data-action="athlete-event-toggle" data-key="${escapeHTML(key)}" data-team="${isTeam ? '1' : '0'}"${selected.has(key) ? ' checked' : ''}>
+        <span>${escapeHTML(name)}${isTeam ? '（团队）' : ''}</span>
+        ${isTeam ? '<em class="reg-event-badge">不占个人名额</em>' : ''}
       </label>`;
     const genderLabel = value => {
       const group = MeetModel.normalizeGenderGroup(value);
@@ -907,7 +907,7 @@
           <div class="reg-event-grid">
             ${list.map(event => checkboxHTML(event.displayName || event.name, eventKeyOf(event.name),
               event.participation === 'team', event.participation === 'team'
-                ? '团队/接力项目仅单位报名，个人不可勾选'
+                ? '团队/接力项目：可在此手动勾选队员，不计入个人限报项数'
                 : `${event.type === 'field' ? '田赛' : '径赛'} · ${genderLabel(event.gender)}`)).join('')}
           </div>
         </div>`).join('') : '<p class="meet-muted">当前赛事尚未设置项目，请先在「项目设置」中添加。</p>'}
@@ -933,11 +933,19 @@
         </div>` : ''}
     `;
     const counterEl = document.getElementById('regAthleteEventCounter');
-    if (counterEl) counterEl.textContent = `已选 ${selected.size} 项 · 每人限报 ${athletePersonalLimit()} 项（仅统计有效个人项目）`;
+    if (counterEl) {
+      const personalCount = [...selected].filter(key => {
+        const ev = athleteModal.events.find(item => eventKeyOf(item.name) === key);
+        return !ev || ev.participation !== 'team';
+      }).length;
+      const teamCount = selected.size - personalCount;
+      counterEl.textContent = `已选 ${personalCount} 项个人项目 · 每人限报 ${athletePersonalLimit()} 项`
+        + (teamCount ? `（另含 ${teamCount} 项团队项目，不占个人名额）` : '');
+    }
   }
 
   function toggleAthleteProject(input) {
-    if (!athleteModal || input.dataset.team === '1') { if (input) input.checked = false; return; }
+    if (!athleteModal) return;
     const name = input.value;
     const key = eventKeyOf(input.dataset?.key || name);
     const selected = athleteModal.selected;
@@ -1717,15 +1725,25 @@
       });
     }
 
-    function addRelayTeam(unitName, eventName, origin) {
-      const clean = String(unitName || '').trim();
+    /** 团队项目每队人数：4×100米接力 → 4；N人集体 → N；缺省 4 */
+    function relayTeamSize(eventName) {
+      const text = String(eventName || '');
+      const relay = /(\d+)\s*[x×*]\s*\d+\s*(?:米|m)/i.exec(text);
+      if (relay) return Math.max(2, Number(relay[1]) || 4);
+      const people = /(\d+)\s*人/.exec(text);
+      if (people) return Math.max(2, Number(people[1]) || 4);
+      return 4;
+    }
+
+    /**
+     * 团队 / 接力报名解析：
+     * · 新模板「运动员1..运动员4」：按运动员姓名匹配本表运动员，2 人也可报名（未超 4 人不标红/不拦截）；
+     * · 旧模板「1队/2队/3队」：单元格填单位名时按单位匹配运动员，保持兼容。
+     * ⛔ 绝不因为接力表里写了单位/队名就凭空新建单位，也不复活已删除单位。
+     */
+    function addRelayTeam(rawText, eventName, origin) {
+      const clean = String(rawText || '').trim();
       if (!clean || /^[1-9]\s*队$|队\s*[1-9]$/.test(clean)) return;
-      const unitKey = normalizeUnitName(clean);
-      const members = athletes.filter(a => normalizeUnitName(a.unitName || a.className) === unitKey);
-      /* ⛔ 绝不因为接力列 / 接力 Sheet 里写了某个单位名就把它建成新单位：
-         已删除的单位（如「2.1」）在接力表里仍有残留时，必须先确认有对应运动员，
-         否则仅记一条校验提醒，不复活幽灵单位。 */
-      if (!members.length) { issues.push(`${origin}接力「${eventName}」填的单位「${clean}」未找到对应运动员`); return; }
       const event = findEvent(eventName, '');
       if (!event) {
         if (!unknownEvents.has(eventName)) {
@@ -1735,17 +1753,51 @@
         return;
       }
       const finalName = event.name || eventName;
-      const teamKey = `${unitKey}|${finalName.toLowerCase()}`;
-      const existed = relayUnitsByEvent.get(teamKey) || 0;
-      if (existed >= rulesMaxTeam) {
-        issues.push(`${origin}「${clean}」的接力「${finalName}」超过每单位限报 ${rulesMaxTeam} 队，已忽略`);
+      const teamSize = relayTeamSize(finalName);
+      const prefilledKey = normalizeUnitName(prefilledUnit || '');
+      const names = clean.split(/[、,，;；\s/]+/).map(name => name.trim()).filter(Boolean);
+      const unitAthletes = athletes.filter(a => !prefilledKey
+        || normalizeUnitName(a.unitName || a.className) === prefilledKey);
+      const matched = [];
+      const seen = new Set();
+      names.forEach(name => {
+        const found = unitAthletes.find(a => a.name === name && !seen.has(a.id))
+          || athletes.find(a => a.name === name && !seen.has(a.id));
+        if (found) { seen.add(found.id); matched.push(found); }
+      });
+      /* 旧模板兼容：单元格填的是单位名 / 班级名（如「一年级一班」） */
+      if (!matched.length) {
+        athletes.forEach(a => {
+          const key = normalizeUnitName(a.unitName || a.className);
+          if (names.some(name => key && normalizeUnitName(name) === key) && !seen.has(a.id)) {
+            seen.add(a.id);
+            matched.push(a);
+          }
+        });
+      }
+      if (!matched.length) {
+        issues.push(`${origin}接力「${finalName}」填的「${clean}」未找到对应运动员`);
         return;
       }
+      const scope = prefilledKey || normalizeUnitName(names.find(name =>
+        athletes.some(a => normalizeUnitName(a.unitName || a.className) === normalizeUnitName(name))) || clean);
+      const teamKey = `${scope}|${finalName.toLowerCase()}`;
+      const existed = relayUnitsByEvent.get(teamKey) || 0;
+      if (existed >= rulesMaxTeam) {
+        issues.push(`${origin}「${scope}」的接力「${finalName}」超过每单位限报 ${rulesMaxTeam} 队，已忽略`);
+        return;
+      }
+      let roster = matched;
+      if (roster.length > teamSize) {
+        issues.push(`${origin}接力「${finalName}」填写 ${roster.length} 名运动员，超过每队 ${teamSize} 人，已按前 ${teamSize} 人记录`);
+        roster = roster.slice(0, teamSize);
+      }
       relayUnitsByEvent.set(teamKey, existed + 1);
-      members.slice(0, 6).forEach(member => addRegistration(member, finalName, true, event, clean));
+      const teamLabel = prefilledKey || normalizeUnitName(matched[0].unitName || matched[0].className) || clean;
+      roster.forEach(member => addRegistration(member, finalName, true, event, teamLabel));
     }
 
-    // ② 项目列识别：个人项目填 1/√/是/Y/对号；团队项目列填单位名或队名
+    // ② 项目列识别：个人项目填 1/√/是/Y/对号；团队项目列填运动员姓名或单位名
     eventCols.forEach(({ name: eventName, i }) => {
       const firstDataRow = dataRows.find(row => String(row[idx.name] ?? '').trim()) || [];
       const probe = findAthleteByRow(firstDataRow, idx, athletes);
@@ -1767,21 +1819,22 @@
       });
     });
 
-    // ③ 「接力与集体」Sheet：表头 项目 + 1队/2队/3队，单元格填单位名/队名
+    // ③ 「接力与集体」Sheet：新模板 项目 + 运动员1..运动员4（一行一队）；旧模板 项目 + 1队/2队/3队
     if (Array.isArray(options.relayRows) && options.relayRows.length > 1) {
       const relayHeaderIndex = options.relayRows.findIndex(row => Array.isArray(row)
         && row.some(cell => normalizeHeaderCell(cell) === '项目'));
       if (relayHeaderIndex >= 0) {
         const relayHeader = options.relayRows[relayHeaderIndex].map(cell => String(cell ?? '').trim());
         const eventIdx = relayHeader.findIndex(h => normalizeHeaderCell(h) === '项目' || normalizeHeaderCell(h).includes('项目'));
+        const athleteNameColumns = relayHeader.some(h => /^运动员\d*$/.test(normalizeHeaderCell(h)));
         options.relayRows.slice(relayHeaderIndex + 1).forEach(row => {
           const eventName = String(row[eventIdx] ?? '').trim();
           if (!eventName || /^(填写说明|说明|注意)/.test(eventName)) return;
-          relayHeader.forEach((_, colIdx) => {
-            if (colIdx === eventIdx) return;
-            const unitName = String(row[colIdx] ?? '').trim();
-            if (unitName) addRelayTeam(unitName, eventName, '接力与集体：');
-          });
+          const cells = relayHeader.map((_, colIdx) => colIdx === eventIdx ? ''
+            : String(row[colIdx] ?? '').trim()).filter(Boolean);
+          if (!cells.length) return;
+          if (athleteNameColumns) addRelayTeam(cells.join('、'), eventName, '接力与集体：');
+          else cells.forEach(cell => addRelayTeam(cell, eventName, '接力与集体：'));
         });
       } else {
         warnings.push('「接力与集体」Sheet 未找到「项目」表头，团队项目未导入');
