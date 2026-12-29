@@ -1196,6 +1196,44 @@ await test('㊾ 跨设备覆盖事故：设备 A 改 28 节并删 1 条，设备
   assert(pushed.some(call => call.body?.meta?.rev > 2), '推送携带递增后的新 rev');
 });
 
+await test('㊿ 用户批量删除 20 名运动员：本地 rev 更新时不得被旧云端快照按结构缺失回盖', async () => {
+  const oldUnits = ['二年级1', '二年级2', '一年级1班', '一年级2班', '五年级1'].map((name, i) => ({ id: `u${i + 1}`, name }));
+  const cloudValue = {
+    version: 2, currentMeetId: 'm1',
+    meets: [{
+      id: 'm1', name: '2026年田径运动会',
+      units: oldUnits, groups: [{ id: 'g1', name: '一二年级' }],
+      events: [{ id: 'e1', name: '50米' }],
+      athletes: Array.from({ length: 81 }, (_, i) => ({ id: `a${i + 1}`, name: `学生${i + 1}` })),
+      registrations: [{ id: 'r1', athleteId: 'a1', eventName: '50米' }],
+    }],
+    meta: { rev: 223, updatedAt: '2026-12-29T08:00:00.000Z', deviceId: 'dev-other' },
+  };
+  const localValue = {
+    ...cloudValue,
+    meets: [{
+      ...cloudValue.meets[0],
+      units: oldUnits.filter(u => u.name !== '二年级2'),   // 本地少一个单位设置
+      athletes: cloudValue.meets[0].athletes.slice(20),   // 已删除二年级2班 20 人
+      registrations: [],
+    }],
+    meta: { rev: 224, updatedAt: '2026-12-29T09:00:00.000Z', deviceId: 'dev-me' },
+  };
+  const env = createStore({
+    seed: { [MEET_KEY]: localValue, pe_store_meta_v1: { [MEET_KEY]: localValue.meta } },
+    cloud: () => ({ mode: 'supabase', partial: false, meta: { [MEET_KEY]: cloudValue.meta }, data: { [MEET_KEY]: cloudValue } }),
+  });
+  // 模拟本会话写入凭据已过期，但本地 rev 仍明确高于云端
+  env.Store._localWrites.delete(MEET_KEY);
+  await env.Store.start();
+  await env.pump();
+  const stored = env.Store.read(MEET_KEY, null);
+  equal(stored.meets[0].athletes.length, 61, '批量删除的 20 人不得被旧云端快照复活');
+  equal(stored.meets[0].units.length, 5, '云端较全的单位设置应补回，不丢单位字典');
+  assert(env.logs.some(line => line.includes('版本仲裁') && line.includes('采用本地')),
+    '本地版本更新时必须采用本地，不得因单位数少判结构缺失');
+});
+
 const failed = results.filter(result => !result.ok);
 console.log(`\n${failed.length ? '❌' : '✅'} ${results.length - failed.length}/${results.length} 通过\n`);
 if (failed.length) process.exitCode = 1;

@@ -995,8 +995,10 @@ const Store = {
     /* 🧱 结构完整性优先于 rev：本地当前赛事缺组别/单位/项目（或 0 报名且整类设置缺失）
        且没有本会话真实写入凭据时，即便本地 rev 因反复仲裁虚高（如 169 > 0），
        也判定本地结构不完整，采用云端，绝不用空壳覆盖完整设置。 */
-    if (key === MEET_MAIN_KEY && !this._localWrites.has(key) && !this._pendingWrites.has(key)
-      && this._meetStructureDeficit(local, cloud)) return 'cloud';
+    /* 结构缺失保护只拦「版本不更新」的旧缓存；本地 rev 明确更新时（如用户刚删掉 20 名运动员
+       且该单位尚未落盘），绝不能因单位数少 1 个就把旧云端快照当成权威覆盖本地删除。 */
+    if (key === MEET_MAIN_KEY && lm.rev <= cm.rev && !this._localWrites.has(key)
+      && !this._pendingWrites.has(key) && this._meetStructureDeficit(local, cloud)) return 'cloud';
     /* 🛑 本地与云端报名都是 0 且本地没有新写入 → 不再反复「采用本地/允许推送」
        又「空保护拒绝」；保持云端最新，用户可点【上传本地】或从备份恢复。 */
     if (key === MEET_MAIN_KEY && this._countOf(local) === 0 && this._countOf(cloud) === 0
@@ -2498,6 +2500,15 @@ const Store = {
         || (this._meta[key] && this._cloudReady && this._metaOf(key, current).rev > this._cloudMetaOf(key, next).rev
           && !this._isEmptyValue(current));
       if (!hasFreshUserWrite) {
+        /* 本地 rev 明确高于云端：即便本会话写入凭据已过期，也不能让旧云端快照盖回用户的新删除；
+           保留本地并登记「手动上传本地」候选，但绝不自动反推旧锁。 */
+        const lm = this._metaOf(key, current);
+        const cm = this._cloudMetaOf(key, next);
+        if (lm.rev > cm.rev && !this._isEmptyValue(current)) {
+          this._syncVersionLog(key, current, next, 'local');
+          this._manualUploadCandidates.set(key, current);
+          return;
+        }
         // 版本虽高但没有本会话写入凭据（例如老锁恢复）→ 按云端为准，不推
         this._syncVersionLog(key, current, next, 'cloud');
         this._clearUnconfirmed(key);
@@ -3187,7 +3198,19 @@ const Store = {
           && this._isPlainObject(disk)
           && !this._meetStructureDeficit(disk, value)
           && this._meetMissingSettings(value, disk);
-        const missingSettings = missingCloudSettings || missingStoredSettings;
+        let missingSettings = missingCloudSettings || missingStoredSettings;
+        /* 本地版本不落后、只因少带了几个组别/单位/项目设置：从云端与盘上较新快照补入设置后照常落盘，
+           绝不因此拒绝用户的新删除 / 新保存，也不让旧快照丢掉兄弟标签页刚建的新组别。 */
+        if (!staleVersion && missingSettings && !cloudDeficit) {
+          const valueRev = this._metaOf(key, value).rev;
+          const cloudRev = this._isPlainObject(cloud) ? this._cloudMetaOf(key, cloud).rev : 0;
+          const diskRev = this._isPlainObject(disk) ? this._metaOf(key, disk).rev : 0;
+          if (valueRev >= Math.max(cloudRev, diskRev)) {
+            if (missingCloudSettings && this._isPlainObject(cloud)) value = this._mergeMeetSettings(value, cloud);
+            if (missingStoredSettings && this._isPlainObject(disk)) value = this._mergeMeetSettings(value, disk);
+            missingSettings = false;
+          }
+        }
         if (staleVersion || missingSettings) {
           console.warn(`[Store] ⛔ ${key} 本地版本落后或缺少其它页面已有组别/单位/项目`
             + `（stale=${staleVersion} missingSettings=${missingSettings}），拒绝用旧快照覆盖`
@@ -4376,13 +4399,24 @@ const Store = {
     if (this._cloudReady && !options.allowEmpty && !options.clearIntent && !options.force) {
       const cloudValue = this._lastCloudValues.get(key);
       if (cloudValue !== undefined) {
-        const verdict = this._versionArbitrate(key, value, cloudValue);
-        if (verdict === 'cloud' || this._versionIsTruncated(key, value, cloudValue)) {
-          this._syncVersionLog(key, value, cloudValue, 'cloud');
-          this._clearUnconfirmed(key);
-          this.cache.set(key, cloudValue);
-          try { localStorage.setItem(key, JSON.stringify(cloudValue)); } catch (error) { /* 忽略 */ }
-          return false;
+        const lm = this._metaOf(key, value);
+        const cm = this._cloudMetaOf(key, cloudValue);
+        /* 本地 rev 明确更新：用户批量删除运动员后数据量必然变少，不能按「条数变少=截断缓存」
+           把旧云端快照盖回来；只补入云端较全的组别/单位/项目设置再照常推送。 */
+        const newerLocal = lm.rev > cm.rev && !this._isEmptyForSync(key, value);
+        if (!newerLocal) {
+          const verdict = this._versionArbitrate(key, value, cloudValue);
+          if (verdict === 'cloud' || this._versionIsTruncated(key, value, cloudValue)) {
+            this._syncVersionLog(key, value, cloudValue, 'cloud');
+            this._clearUnconfirmed(key);
+            this.cache.set(key, cloudValue);
+            try { localStorage.setItem(key, JSON.stringify(cloudValue)); } catch (error) { /* 忽略 */ }
+            return false;
+          }
+        } else if (!options.allowSettingsRemoval && this._meetMissingSettings(value, cloudValue)) {
+          value = this._mergeMeetSettings(value, cloudValue);
+          if (this._isMeetKey(key)) this.cache.set(key, value);
+          try { localStorage.setItem(key, JSON.stringify(value)); } catch (error) { /* 忽略 */ }
         }
       }
     }
