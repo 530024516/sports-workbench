@@ -4268,6 +4268,11 @@ const Store = {
       console.log(`[Store] ✅ ${phase}：已确认清空当前赛事报名（保留项目/组别/单位/裁判/设置）`);
       return;
     }
+    // 用户显式删除最后一名运动员 / 最后一条报名：合法写空，不报「刷新后数据没了」凶手告警
+    if (options.allowEmpty === true) {
+      console.info(`[Store] ${phase}：用户显式删除后 ${key} 已无报名数据`);
+      return;
+    }
     console.error(
       `[Store] 🚨🚨 ${phase} 把 ${key} 从 ${beforeCount} 条写成了 ${afterCount} 条！`
       + '（这就是"刷新后数据没了"的直接凶手，下面这行调用栈就是它）\n'

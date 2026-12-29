@@ -861,6 +861,7 @@ await test('⑳ 首页本周课表：键配置、旧格式兼容与诊断', () =
   includes(STORE_SOURCE, 'CLEARABLE_MARKED_KEYS', '清空标记键名单显式限定');
   includes(STORE_SOURCE, "if (!isClearableKey(key)) return 0", '清空标记不误伤课表等普通键');
   includes(DASHBOARD_SOURCE, 'logScheduleDiagnostics', '首页打印课表读取/转换诊断');
+  includes(DASHBOARD_SOURCE, 'scheduleDiagnosticsEnabled', '课表诊断日志默认关闭，仅排障时开启');
   includes(DASHBOARD_SOURCE, 'maybeFallbackWeekMode', '单双周无数据时自动回退到有数据的一周');
   includes(DASHBOARD_SOURCE, "window.addEventListener('store:sync'", '课表显式监听 store:sync');
   includes(DASHBOARD_SOURCE, 'Store.onReady(() => {', '课表在 Store 就绪后重绘');

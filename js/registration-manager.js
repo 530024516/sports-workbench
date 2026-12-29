@@ -244,9 +244,14 @@
       const units = getUnits();
       if (units.some(u => !known.has(normalizeUnitName(u.name)))) nextPatch.units = units;
     }
-    const result = MeetModel.patchCurrent(nextPatch, options);
-    invalidateCache();
-    return result;
+    try {
+      const result = MeetModel.patchCurrent(nextPatch, options);
+      invalidateCache();
+      return result;
+    } catch (error) {
+      toast(`保存失败：${error?.message || error || '未知错误'}`, 'error');
+      return null;
+    }
   }
   function makeId(prefix) { return MeetModel.makeId(prefix); }
 
@@ -1286,7 +1291,7 @@
     const reg = teamRegistrations().find(r => String(r.id) === String(id));
     if (!reg) return;
     if (!window.confirm(`确定删除「${reg.teamName || reg.unitName}」的团队项目「${reg.eventName}」吗？`)) return;
-    persist({ registrations: getRegistrations().filter(r => String(r.id) !== String(id)) });
+    if (!persist({ registrations: getRegistrations().filter(r => String(r.id) !== String(id)) }, { allowEmpty: true })) return;
     render();
     toast('团队报名已删除');
   }
@@ -1321,10 +1326,10 @@
   function deleteAthlete(id) {
     const athlete = getAthletes().find(a => a.id === id);
     if (!athlete || !window.confirm(`确定删除运动员「${athlete.name}」及其报名记录吗？`)) return;
-    persist({
+    if (!persist({
       athletes: getAthletes().filter(a => a.id !== id),
       registrations: getRegistrations().filter(r => r.athleteId !== id),
-    });
+    }, { allowEmpty: true })) return;   // 用户显式删除最后一名运动员时允许把 athletes/registrations 写空
     selectedAthleteIds.delete(id);
     render();
     toast('运动员已删除');
@@ -1344,10 +1349,10 @@
     if (!selectedAthleteIds.size) return;
     const count = selectedAthleteIds.size;
     if (!window.confirm(`确定删除选中的 ${count} 名运动员及其报名记录吗？`)) return;
-    persist({
+    if (!persist({
       athletes: getAthletes().filter(a => !selectedAthleteIds.has(a.id)),
       registrations: getRegistrations().filter(r => !selectedAthleteIds.has(r.athleteId)),
-    });
+    }, { allowEmpty: true })) return;
     selectedAthleteIds.clear();
     render();
     toast(`已删除 ${count} 名运动员`);

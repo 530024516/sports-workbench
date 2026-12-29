@@ -42,7 +42,11 @@ function createEnv(initial = {}) {
   const storage = new Map(Object.entries(initial).map(([k, v]) => [k, JSON.stringify(v)]));
   const Store = {
     read: (key, fallback = null) => (storage.has(key) ? JSON.parse(storage.get(key)) : fallback),
-    write: (key, value) => { storage.set(key, JSON.stringify(value)); return value; },
+    write: (key, value, options) => {
+      Store.lastWriteOptions = options || {};
+      storage.set(key, JSON.stringify(value));
+      return value;
+    },
     patchMemory: (key, value) => { storage.set(key, JSON.stringify(value)); return value; },
     onReady: cb => { cb(); return () => {}; },
   };
@@ -821,6 +825,24 @@ await test('㉓ 手动编排团队项目：一道一单位，组容量遵循竞�
   assert.equal(MA.getDraft().groups[0].ids.length, 2, '待定团队也占一条道次');
   assert.ok(getEl('manualDetailRoot').innerHTML.includes('队员待定'));
   MA.closeDetail();
+});
+
+await test('㉔ 删除最后一名运动员：放行显式写空并同步删除其报名', () => {
+  const { ctx, Store } = createEnv({ pe_sports_meet_v1: baseMeet });
+  ctx.window.confirm = () => true;
+  const RM = ctx.RegistrationManager;
+  const meet = Store.read('pe_sports_meet_v1').meets[0];
+  meet.athletes = [{ id: 'a1', name: '测试1', gender: 'male', unitId: 'u1', unitName: '一年级一班', className: '一年级一班' }];
+  meet.registrations = [
+    { id: 'r1', athleteId: 'a1', eventName: '100米' },
+    { id: 'r2', athleteId: 'a1', eventName: '跳远' },
+  ];
+  Store.write('pe_sports_meet_v1', { version: 2, currentMeetId: 'm1', meets: [meet] });
+  RM.deleteAthlete('a1');
+  const after = Store.read('pe_sports_meet_v1').meets[0];
+  assert.equal(after.athletes.length, 0);
+  assert.equal(after.registrations.length, 0);
+  assert.equal(Store.lastWriteOptions.allowEmpty, true, '显式删除最后一名运动员必须允许写空');
 });
 
 if (results.some(r => !r.ok)) process.exit(1);

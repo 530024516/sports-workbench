@@ -118,7 +118,17 @@ function normalizeScheduleData(raw) {
   return result;
 }
 
+/** 仅在显式开启排障时输出诊断，避免首页每次云端同步都刷满控制台 */
+function scheduleDiagnosticsEnabled() {
+  try {
+    if (typeof location !== 'undefined' && /[?&]peDebug=1(?:&|$)/.test(location.search || '')) return true;
+    if (typeof localStorage !== 'undefined' && localStorage.getItem('pe_debug_schedule') === '1') return true;
+  } catch (error) { /* 忽略受限环境 */ }
+  return false;
+}
+
 function logScheduleDiagnostics(raw, normalized) {
+  if (!scheduleDiagnosticsEnabled()) return;
   const rawCount = Array.isArray(raw) ? raw.length
     : (raw && typeof raw === 'object' ? Object.keys(raw).length : 0);
   const otherMode = currentWeekMode === 'odd' ? 'even' : 'odd';
@@ -158,7 +168,9 @@ function maybeFallbackWeekMode() {
   const countOf = mode => Object.keys(scheduleData).filter(key => key.startsWith(mode + '::')).length;
   const otherMode = currentWeekMode === 'odd' ? 'even' : 'odd';
   if (countOf(currentWeekMode) === 0 && countOf(otherMode) > 0) {
-    console.info(`[本周课表] 当前 ${currentWeekMode} 周没有课程，自动切换到有 ${countOf(otherMode)} 节课的 ${otherMode} 周`);
+    if (scheduleDiagnosticsEnabled()) {
+      console.info(`[本周课表] 当前 ${currentWeekMode} 周没有课程，自动切换到有 ${countOf(otherMode)} 节课的 ${otherMode} 周`);
+    }
     currentWeekMode = otherMode;
     DB.setWeekMode(otherMode);
     document.querySelectorAll('.week-btn').forEach(button => {
